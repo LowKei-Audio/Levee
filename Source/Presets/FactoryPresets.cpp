@@ -1,0 +1,118 @@
+// Levee factory library. Each preset lists only what differs from the defaults,
+// in displayed units (%, dB, ms, LUFS; switches as 0/1; choices as their index).
+// No preset moves Push: it depends on the mix in front of Levee. Pick a preset,
+// play the loudest part, press Fill.
+//
+// Categories follow how producers reach for them: where the song is going
+// (Streaming, Club), the genre (Hip-Hop & Trap, EDM, R&B & Pop, Rock & Live,
+// Lo-Fi & Chill), bus work (Mix Bus & Stems) and delivery (Utility).
+//
+// Choice indexes:
+//   style    0 Clear, 1 Punch, 2 Loud, 3 Glue, 4 Safe
+//   quality  0 2x, 1 4x, 2 8x
+//   target   0 Streaming, 1 Apple Music, 2 Loud, 3 Club, 4 Broadcast, 5 Podcast, 6 Custom
+//   dither   0 Off, 1 24-bit, 2 16-bit
+
+#include "PresetManager.h"
+
+namespace lv
+{
+const std::vector<FactoryPreset>& factoryPresets()
+{
+    static const std::vector<FactoryPreset> presets {
+        { {}, "Init", {} },
+
+        // --- Streaming ------------------------------------------------------------------------------
+        { "Streaming", "Clean Streaming", {
+            { "style", 0 }, { "target", 0 }, { "ceiling", -1.0f }, { "release", 150 } } },
+        { "Streaming", "Streaming Punch", {
+            { "style", 1 }, { "target", 0 }, { "ceiling", -1.0f }, { "attack", 1.5f }, { "release", 120 },
+            { "spillway", 25 }, { "clip_shape", 60 } } },
+        { "Streaming", "Apple Music Gentle", {
+            { "style", 4 }, { "target", 1 }, { "ceiling", -1.0f }, { "release", 250 } } },
+        { "Streaming", "Hi-Fi Dynamic", {
+            { "style", 4 }, { "target", 0 }, { "ceiling", -1.0f }, { "attack", 3.0f }, { "release", 300 } } },
+
+        // --- Hip-Hop & Trap -------------------------------------------------------------------------
+        { "Hip-Hop & Trap", "Hip-Hop Master", {
+            { "style", 1 }, { "target", 2 }, { "ceiling", -0.5f }, { "release", 120 }, { "spillway", 35 },
+            { "clip_shape", 60 } } },
+        { "Hip-Hop & Trap", "Trap Slam", {
+            { "style", 2 }, { "target", 3 }, { "ceiling", -0.3f }, { "release", 80 }, { "spillway", 55 },
+            { "clip_shape", 40 }, { "quality", 2 } } },
+        { "Hip-Hop & Trap", "808 Keeper", {
+            { "style", 1 }, { "target", 2 }, { "ceiling", -0.5f }, { "attack", 2.5f }, { "release", 200 },
+            { "spillway", 30 }, { "clip_shape", 70 }, { "link", 80 } } },
+        { "Hip-Hop & Trap", "Boom Bap Warm", {
+            { "style", 3 }, { "target", 0 }, { "ceiling", -1.0f }, { "release", 250 }, { "spillway", 20 },
+            { "clip_shape", 80 } } },
+        { "Hip-Hop & Trap", "Drill Edge", {
+            { "style", 2 }, { "target", 3 }, { "ceiling", -0.3f }, { "attack", 0.8f }, { "release", 60 },
+            { "spillway", 45 }, { "clip_shape", 30 }, { "quality", 2 } } },
+
+        // --- EDM & Club -----------------------------------------------------------------------------
+        { "EDM & Club", "Club Loud", {
+            { "style", 2 }, { "target", 3 }, { "ceiling", -0.3f }, { "release", 90 }, { "spillway", 60 },
+            { "clip_shape", 45 }, { "quality", 2 } } },
+        { "EDM & Club", "House Groove", {
+            { "style", 1 }, { "target", 2 }, { "ceiling", -0.5f }, { "release", 100 }, { "spillway", 35 } } },
+        { "EDM & Club", "Festival Maximum", {
+            { "style", 2 }, { "target", 3 }, { "ceiling", -0.1f }, { "attack", 0.6f }, { "release", 40 },
+            { "spillway", 75 }, { "clip_shape", 20 }, { "quality", 2 } } },
+        { "EDM & Club", "Techno Pressure", {
+            { "style", 3 }, { "target", 2 }, { "ceiling", -0.5f }, { "release", 160 }, { "spillway", 40 },
+            { "clip_shape", 55 } } },
+
+        // --- R&B & Pop -------------------------------------------------------------------------------
+        { "R&B & Pop", "Pop Shine", {
+            { "style", 0 }, { "target", 2 }, { "ceiling", -0.5f }, { "release", 140 }, { "spillway", 25 },
+            { "clip_shape", 65 } } },
+        { "R&B & Pop", "R&B Smooth", {
+            { "style", 3 }, { "target", 0 }, { "ceiling", -1.0f }, { "release", 300 }, { "spillway", 15 },
+            { "clip_shape", 90 } } },
+        { "R&B & Pop", "Vocal Forward", {
+            { "style", 0 }, { "target", 0 }, { "ceiling", -1.0f }, { "release", 200 }, { "link", 70 } } },
+
+        // --- Rock & Live -----------------------------------------------------------------------------
+        { "Rock & Live", "Rock Wall", {
+            { "style", 2 }, { "target", 2 }, { "ceiling", -0.5f }, { "release", 120 }, { "spillway", 40 },
+            { "clip_shape", 50 } } },
+        { "Rock & Live", "Acoustic Natural", {
+            { "style", 4 }, { "target", 1 }, { "ceiling", -1.0f }, { "release", 400 } } },
+        { "Rock & Live", "Live Room", {
+            { "style", 4 }, { "target", 0 }, { "ceiling", -1.0f }, { "attack", 3.0f }, { "release", 250 } } },
+
+        // --- Lo-Fi & Chill ---------------------------------------------------------------------------
+        { "Lo-Fi & Chill", "Lo-Fi Soft", {
+            { "style", 3 }, { "target", 1 }, { "ceiling", -1.0f }, { "release", 400 }, { "spillway", 20 },
+            { "clip_shape", 100 } } },
+        { "Lo-Fi & Chill", "Chill Bed", {
+            { "style", 4 }, { "target", 1 }, { "ceiling", -1.0f }, { "release", 500 } } },
+
+        // --- Mix Bus & Stems ---------------------------------------------------------------------------
+        { "Mix Bus & Stems", "Mix Bus Catch", {
+            { "style", 3 }, { "target", 6 }, { "target_custom", -18.0f }, { "ceiling", -3.0f }, { "release", 200 } } },
+        { "Mix Bus & Stems", "Drum Bus Glue", {
+            { "style", 3 }, { "target", 6 }, { "target_custom", -16.0f }, { "ceiling", -2.0f }, { "release", 80 },
+            { "spillway", 40 }, { "clip_shape", 60 } } },
+        { "Mix Bus & Stems", "Beat Bus Safety", {
+            { "style", 0 }, { "ceiling", -0.5f }, { "true_peak", 0 }, { "release", 100 } } },
+        { "Mix Bus & Stems", "Vocal Peak Catch", {
+            { "style", 0 }, { "target", 6 }, { "target_custom", -20.0f }, { "ceiling", -3.0f }, { "attack", 0.5f },
+            { "release", 50 }, { "true_peak", 0 } } },
+
+        // --- Utility -----------------------------------------------------------------------------------
+        { "Utility", "Safety Brickwall", {
+            { "style", 0 }, { "ceiling", -0.3f } } },
+        { "Utility", "Broadcast EBU R128", {
+            { "style", 4 }, { "target", 4 }, { "ceiling", -1.0f }, { "release", 300 } } },
+        { "Utility", "Podcast", {
+            { "style", 4 }, { "target", 5 }, { "ceiling", -1.0f }, { "release", 250 }, { "dc_filter", 1 } } },
+        { "Utility", "CD 16-bit Master", {
+            { "style", 0 }, { "ceiling", -0.3f }, { "dither", 2 }, { "noise_shaping", 1 } } },
+        { "Utility", "Delivery 24-bit", {
+            { "style", 0 }, { "target", 0 }, { "ceiling", -1.0f }, { "dither", 1 } } },
+    };
+    return presets;
+}
+} // namespace lv
