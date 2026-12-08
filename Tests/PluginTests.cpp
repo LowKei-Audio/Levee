@@ -160,7 +160,12 @@ void testParameters()
     auto p = prepared();
     const auto& params = p->getParameters();
     CHECK (p->getNumBindings() == params.size(), "every parameter is bound to the engine (%d of %d)", p->getNumBindings(), params.size());
-    CHECK (params.size() == 17, "17 parameters (%d)", params.size());
+    CHECK (params.size() == 18, "18 parameters (%d)", params.size());
+    CHECK (plain (*p, P::link) == 100.0f && plain (*p, P::releaseLink) == 100.0f, "a new instance: both stereo links at 100%%");
+    CHECK (p->getState().getParameter (P::link)->getName (64) == "Transient Link", "Stereo Link is now named Transient Link (same ID)");
+    auto* style = dynamic_cast<juce::AudioParameterChoice*> (p->getState().getParameter (P::style));
+    CHECK (style != nullptr && style->choices.size() == 7 && style->choices[5] == "Smooth" && style->choices[6] == "Edge",
+           "seven styles, Smooth and Edge appended");
     for (auto* prm : params)
     {
         auto* withId = dynamic_cast<juce::RangedAudioParameter*> (prm);
@@ -628,7 +633,7 @@ void testEditor()
                 juce::AudioBuffer<float> buf (2, 800);
                 m.fill (buf);
                 p->processBlock (buf, midi);
-                editor->tickForTests();
+                editor->tickForTests (1.0f / 60.0f);
                 if (k == 200) p->tickForTests();
             }
             if (pro) p->setMatch (true);
@@ -645,6 +650,42 @@ void testEditor()
             }
             p->setMatch (false);
         }
+
+    // Pro tabs: HISTORY and DELIVERY (snapshots too), and the badge opening DELIVERY.
+    editor->setProMode (true);
+    {
+        auto& c = editor->getCanvas();
+        editor->setDarkTheme (true);
+        editor->selectMeterTab (1);
+        auto* hist = findOf<lv::ui::LoudnessHistory> (c);
+        auto* bars = findOf<lv::ui::MeterBars> (c);
+        CHECK (hist != nullptr && hist->isVisible() && bars != nullptr && ! bars->isVisible(), "pro: HISTORY tab shows the history");
+        CHECK (hist != nullptr && hist->pointsStored() >= 50, "the history kept the last seconds (%d points)", hist != nullptr ? hist->pointsStored() : 0);
+        auto snap = [&] (const char* name)
+        {
+            const auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f);
+            if (snapDir.isNotEmpty())
+            {
+                const auto out = juce::File (snapDir).getChildFile (name);
+                out.deleteFile();
+                juce::FileOutputStream os (out);
+                juce::PNGImageFormat().writeImageToStream (img, os);
+            }
+        };
+        snap ("lv_pro_history_dark.png");
+        editor->setDarkTheme (false);
+        editor->selectMeterTab (0);
+        auto* badge = findOf<lv::ui::DeliveryBadge> (c);
+        CHECK (badge != nullptr && badge->isVisible(), "pro: the Delivery badge is shown");
+        if (badge != nullptr) badge->mouseUp (mouse (*badge, { 5.0f, 5.0f }, { 5.0f, 5.0f }, false));
+        auto* card = findOf<lv::ui::DeliveryCard> (c);
+        CHECK (editor->getMeterTab() == 2 && card != nullptr && card->isVisible(), "pro: the badge opens the DELIVERY tab");
+        CHECK (card != nullptr && card->report().count >= 4, "the card lists the checks (%d)", card != nullptr ? card->report().count : 0);
+        snap ("lv_pro_delivery_light.png");
+        editor->selectMeterTab (0);
+        editor->setProMode (false);
+        CHECK (badge != nullptr && badge->isVisible(), "easy: the Delivery badge is shown");
+    }
 
     auto& canvas = editor->getCanvas();
     for (bool pro : { false, true })
@@ -703,6 +744,60 @@ void testEditor()
     ed.reset();
     CHECK (true, "editor destroyed cleanly");
 }
+void testUpgradeFrom10()
+{
+    section ("1.1: sessions and presets from 1.0");
+    // A 1.0 session: no release_link, stateVersion 1, Transient Link at 50%.
+    juce::MemoryBlock old10;
+    {
+        auto a = prepared();
+        setPlain (*a, P::link, 50.0f);
+        setPlain (*a, P::style, 3.0f);
+        a->getStateInformation (old10);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (old10.getData(), (int) old10.getSize());
+        auto tree = juce::ValueTree::fromXml (*xml);
+        tree.removeChild (tree.getChildWithProperty ("id", "release_link"), nullptr);
+        tree.setProperty ("stateVersion", 1, nullptr);
+        old10.reset();
+        juce::AudioProcessor::copyXmlToBinary (*tree.createXml(), old10);
+    }
+    auto b = prepared();
+    b->setStateInformation (old10.getData(), (int) old10.getSize());
+    pumpMessages (60);
+    CHECK (plain (*b, P::link) == 50.0f && plain (*b, P::releaseLink) == 0.0f,
+           "a 1.0 session opens with its own link and Release Link 0%% (its sound: %.0f / %.0f)", plain (*b, P::link), plain (*b, P::releaseLink));
+    CHECK (plain (*b, P::style) == 3.0f, "and its style");
+
+    // A 1.0 user preset file, same story.
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("LeveeUpgradeTest");
+    dir.deleteRecursively();
+    dir.createDirectory();
+    {
+        auto xml = juce::AudioProcessor::getXmlFromBinary (old10.getData(), (int) old10.getSize());
+        xml->writeTo (dir.getChildFile ("From 10.lvpreset"));
+    }
+    auto c = prepared();
+    CHECK (plain (*c, P::releaseLink) == 100.0f, "a fresh instance starts at 100%%");
+    CHECK (c->loadUserPreset (dir.getChildFile ("From 10.lvpreset")), "a 1.0 user preset loads");
+    pumpMessages (60);
+    CHECK (plain (*c, P::releaseLink) == 0.0f && plain (*c, P::link) == 50.0f, "a 1.0 user preset keeps its sound (Release Link 0%%)");
+    dir.deleteRecursively();
+
+    // New factory presets, appended (1.0 program numbers unchanged).
+    auto& pm = c->getPresets();
+    CHECK (pm.numFactoryPresets() == 35, "35 programs: Init, 30 from 1.0, 4 new (%d)", pm.numFactoryPresets());
+    CHECK (pm.factoryName (30).endsWith ("Delivery 24-bit"), "1.0 presets keep their numbers (%s)", pm.factoryName (30).toRawUTF8());
+    int smooth = -1, edge = -1;
+    for (int i = 0; i < pm.numFactoryPresets(); ++i)
+    {
+        if (pm.factoryName (i).endsWith ("Smooth Vocal Master")) smooth = i;
+        if (pm.factoryName (i).endsWith ("Edge Knock")) edge = i;
+    }
+    CHECK (smooth >= 31 && edge >= 31, "Smooth Vocal Master and Edge Knock are appended (%d, %d)", smooth, edge);
+    c->setCurrentProgram (edge);
+    pumpMessages (20);
+    CHECK (plain (*c, P::style) == 6.0f, "Edge Knock uses the Edge style");
+}
 } // namespace
 
 int main()
@@ -717,6 +812,7 @@ int main()
     testMonitoring();
     testFill();
     testState();
+    testUpgradeFrom10();
     testPresets();
     testSoundChangesAreSeamless();
     testCompare();

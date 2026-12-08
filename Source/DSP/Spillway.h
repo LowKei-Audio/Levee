@@ -171,16 +171,14 @@ public:
         fade = 1.0f;
     }
 
-    /** Chooses the path: Dry when the Spillway is off, otherwise the chain for the Quality. */
-    void setSource (Source s) noexcept
-    {
-        if (s == to) return;
-        from = fade >= 1.0f ? to : (fade >= 0.5f ? to : from);   // a change mid-fade restarts from the dominant path
-        to = s;
-        fade = 0.0f;
-    }
-    void snapToSource (Source s) noexcept { from = to = s; fade = 1.0f; }
-    Source currentSource() const noexcept { return to; }
+    /** Chooses the path: Dry when the Spillway is off, otherwise the chain for the Quality.
+        A change made while a crossfade runs waits for it to finish, then fades on from there
+        (1.0 restarted from the dominant path, which jumped when presets or automation
+        changed Spillway or Quality twice within 20 ms). */
+    void setSource (Source s) noexcept { pending = s; }
+    void snapToSource (Source s) noexcept { from = to = pending = s; fade = 1.0f; }
+    /** The path asked for last (it may still be on its way). */
+    Source currentSource() const noexcept { return pending; }
 
     /** Clipper threshold (linear) and shape (0 hard .. 1 soft) for the next sample. */
     void setClip (float threshold, float shape) noexcept
@@ -227,9 +225,17 @@ public:
         dryOut = dryDelay.process (x, kLatency);
 
         const float outs[4] { dryOut, s2, s4, c8 };
-        if (fade >= 1.0f) return outs[to];
+        if (fade >= 1.0f)
+        {
+            if (pending == to) return outs[to];
+            from = to;
+            to = pending;
+            fade = 0.0f;
+        }
+        // Raised-cosine crossfade: it starts and ends at zero speed (no corner in the level).
         fade = std::min (1.0f, fade + fadeStep);
-        return outs[from] + (outs[to] - outs[from]) * fade;
+        const float mix = 0.5f - 0.5f * std::cos (3.14159265f * fade);
+        return outs[from] + (outs[to] - outs[from]) * mix;
     }
 
     /** The clip curve on its own (tests): hard at shape 0, tanh-soft above the knee at 1. */
@@ -260,7 +266,7 @@ private:
     DelayLine pad4, pad8, dryDelay, delay2, delay4;
 
     float thr = 1.0f, invThr = 1.0f, knee = 0.75f;
-    Source from = Dry, to = Dry;
+    Source from = Dry, to = Dry, pending = Dry;
     float fade = 1.0f, fadeStep = 0.001f;
 };
 } // namespace lv

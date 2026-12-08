@@ -8,7 +8,10 @@
 // Lo-Fi & Chill), bus work (Mix Bus & Stems) and delivery (Utility).
 //
 // Choice indexes:
-//   style    0 Clear, 1 Punch, 2 Loud, 3 Glue, 4 Safe
+//   style    0 Clear, 1 Punch, 2 Loud, 3 Glue, 4 Safe, 5 Smooth, 6 Edge
+//
+// New presets are appended at the end (hosts and sessions refer to presets by number).
+// Release Link is 100% by default; it only acts where Transient Link ("link") is below 100%.
 //   quality  0 2x, 1 4x, 2 8x
 //   target   0 Streaming, 1 Apple Music, 2 Loud, 3 Club, 4 Broadcast, 5 Podcast, 6 Custom
 //   dither   0 Off, 1 24-bit, 2 16-bit
@@ -112,6 +115,19 @@ const std::vector<FactoryPreset>& factoryPresets()
             { "style", 0 }, { "ceiling", -0.3f }, { "dither", 2 }, { "noise_shaping", 1 } } },
         { "Utility", "Delivery 24-bit", {
             { "style", 0 }, { "target", 0 }, { "ceiling", -1.0f }, { "dither", 1 } } },
+
+        // --- 1.1: the Smooth and Edge styles, split stereo link -------------------------------------
+        { "R&B & Pop", "Smooth Vocal Master", {
+            { "style", 5 }, { "target", 0 }, { "ceiling", -1.0f }, { "release", 220 }, { "spillway", 10 },
+            { "clip_shape", 85 } } },
+        { "Hip-Hop & Trap", "Edge Knock", {
+            { "style", 6 }, { "target", 2 }, { "ceiling", -0.5f }, { "release", 110 }, { "spillway", 30 },
+            { "clip_shape", 55 }, { "quality", 2 } } },
+        { "EDM & Club", "Edge Club", {
+            { "style", 6 }, { "target", 3 }, { "ceiling", -0.3f }, { "release", 70 }, { "spillway", 50 },
+            { "clip_shape", 40 }, { "quality", 2 } } },
+        { "Rock & Live", "Wide Live Mix", {
+            { "style", 0 }, { "target", 0 }, { "ceiling", -1.0f }, { "release", 220 }, { "link", 40 } } },
     };
     return presets;
 }

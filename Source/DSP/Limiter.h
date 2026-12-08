@@ -15,10 +15,18 @@
 // construction. The two moving averages make the attack a smooth triangle of
 // length ~D instead of a step, which is what keeps distortion low.
 //
-// The window D follows Attack and Style. A new window is not jumped to: it glides
-// by 2 samples per sample (L by 1), and the moving averages grow or shrink over
-// their real history, so changing Attack or Style mid-song never clicks. The
-// engine keeps its latency constant by delaying the gain by (Dmax - D).
+// The window D of one LimiterChannel is fixed while it runs (setWindow + snapWindow).
+// When Attack or Style asks for another window, the engine does not move this one:
+// it starts a second limiter at the new window, brings it up to date by replaying the
+// last few milliseconds of required gains, and crossfades to it (LeveePair in the
+// engine). Each limiter's gain is safe for the samples it is aligned to, so any blend of
+// the two is safe too: the ceiling still holds by construction, and the gain curve never
+// runs backwards or bends (the 1.0 glide moved D by 2 per sample, which replayed a little
+// of the gain curve in reverse and clicked when the levee was working).
+//
+// envelope() and smooth() are the two halves of process(), so the engine can link the
+// release of two channels in between (Release Link): it may only lower a gain there,
+// which keeps the guarantee.
 
 #include "Common.h"
 
@@ -27,8 +35,7 @@
 
 namespace lv
 {
-/** Moving average over the last `length` values, whose length can change by one at a time
-    without losing history (the ring keeps more values than the window uses). */
+/** Moving average over the last `length` values (the length is set by reset()). */
 class MovingAverage
 {
 public:
@@ -56,8 +63,6 @@ public:
         if (++sinceResum >= 4096) resum();
         return (float) (sum / length);
     }
-    void grow() noexcept   { sum += (double) ring[(size_t) ((w - length - 1) & mask)]; ++length; }
-    void shrink() noexcept { if (length > 1) { sum -= (double) ring[(size_t) ((w - length) & mask)]; --length; } }
     int size() const noexcept { return length; }
 
 private:
@@ -100,12 +105,21 @@ public:
         box2.reset (D / 2 + 1, 1.0f);
     }
 
-    /** Lookahead window in samples (made even, clamped to the prepared maximum). It glides there. */
+    /** Lookahead window in samples (made even, clamped to the prepared maximum). It takes
+        effect at the next snapWindow() or reset(): a running limiter never changes its window. */
     void setWindow (int d) noexcept { target = std::clamp (d + (d & 1), 2, maxD); }
-    /** Jumps to the window at once (only on a fresh start: reset() does this too). */
-    void snapWindow() noexcept { D = target; box1.reset (D / 2 + 1, 1.0f); box2.reset (D / 2 + 1, 1.0f); }
-    /** The window used by the last process() call: its output belongs to the sample fed D steps earlier. */
+    /** Jumps to the window at once and clears the history (a fresh start). */
+    void snapWindow() noexcept { reset(); }
+    /** The window in use: process() output belongs to the sample fed window() steps earlier. */
     int window() const noexcept { return D; }
+    int targetWindow() const noexcept { return target; }
+
+    /** The release envelope (dB, <= 0), so a new limiter can start where an old one is. */
+    struct ReleaseState { float envDb = 0.0f, slowDb = 0.0f; };
+    ReleaseState releaseState() const noexcept { return { envDb, slowDb }; }
+    void setReleaseState (ReleaseState r) noexcept { envDb = std::min (0.0f, r.envDb); slowDb = std::min (0.0f, r.slowDb); }
+    /** The release envelope after the last envelope() call (dB, <= 0). */
+    float envelopeDb() const noexcept { return envDb; }
 
     /** Release law: Auto (dual stage) or a single release time. */
     void setRelease (bool autoMode, double releaseMs, double fastScale, double slowScale, double slowAttackMs) noexcept
@@ -117,7 +131,14 @@ public:
         atkSlow   = (float) onePoleCoeff (slowAttackMs, sampleRate);
     }
 
-    /** Required gain for a detector value (linear), with an optional soft knee (dB). */
+    /** Required gain for a detector value (linear), with an optional soft knee (dB).
+        The knee is the classic quadratic one around the ceiling: from w below it, the gain
+        reduction grows as (over + w)^2 / 4w, which meets "exactly at the ceiling" (over)
+        with the same slope at w above it, and is "at the ceiling" from there on. It never
+        lets a peak above the ceiling ((over - w)^2 >= 0), and as the knee narrows it becomes
+        the hard knee smoothly. (1.0 kept the parabola going beyond w: it took more and more
+        gain off big peaks, and a knee gliding to or from 0, on a Style change, asked for
+        hundreds of dB and dropped the sound out.) */
     static float requiredGain (float detect, float ceiling, float ceilingDb, float kneeDb) noexcept
     {
         if (kneeDb <= 0.0f)
@@ -125,18 +146,18 @@ public:
         const float over = gainToDb (detect) - ceilingDb;   // dB above the ceiling
         const float w = kneeDb;
         if (over <= -w) return 1.0f;
-        float grDb = -(over + w) * (over + w) / (4.0f * w);   // gentle compression into the knee
-        if (over > 0.0f) grDb = std::min (grDb, -over);         // never above the ceiling
-        return dbToGain (grDb);
+        if (over >= w) return ceiling / detect;              // past the knee: exactly at the ceiling
+        const float grDb = -(over + w) * (over + w) / (4.0f * w);   // gentle compression into the knee
+        return std::min (dbToGain (grDb), over > 0.0f ? ceiling / detect : 1.0f);
     }
 
     /** Feeds one required gain; returns the gain for the sample fed window() steps earlier. */
-    float process (float gReq) noexcept
-    {
-        // Glide toward the target window, 2 samples (one per moving average) at a time.
-        if (D < target)      { D += 2; box1.grow();   box2.grow(); }
-        else if (D > target) { D -= 2; box1.shrink(); box2.shrink(); }
+    float process (float gReq) noexcept { return smooth (envelope (gReq)); }
 
+    /** First half of process(): the hold (sliding minimum) and the release. The result may be
+        lowered (never raised) before it goes to smooth(). */
+    float envelope (float gReq) noexcept
+    {
         // Sliding minimum over the last D + 1 values (monotonic deque).
         const int cap = (int) dequeIdx.size();
         while (count > 0 && dequeVal[(size_t) ((tail - 1 + cap) % cap)] >= gReq) { tail = (tail - 1 + cap) % cap; --count; }
@@ -168,10 +189,11 @@ public:
             if (slowDb > -1.0e-6f) slowDb = 0.0f;
             e = envDb >= 0.0f ? 1.0f : std::min (hold, dbToGain (envDb));
         }
-
-        // Two cascaded moving averages of length L.
-        return std::min (1.0f, box2.push (box1.push (e)));
+        return e;
     }
+
+    /** Second half of process(): two cascaded moving averages of length L. */
+    float smooth (float e) noexcept { return std::min (1.0f, box2.push (box1.push (e))); }
 
 private:
     double sampleRate = 48000.0;

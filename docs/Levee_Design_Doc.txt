@@ -1,7 +1,7 @@
 LowKei Levee — Design Document
 
 Product: LowKei Levee, a true-peak mastering limiter and loudness maximizer (VST3, CLAP, Windows
-standalone) Vendor: LowKei Audio · Version: 1.0.0 · Plugin code: Lvee (manufacturer Lwki) Family
+standalone) Vendor: LowKei Audio · Version: 1.1.0 · Plugin code: Lvee (manufacturer Lwki) Family
 role: the last plugin on the master bus. It completes the LowKei mix-bus chain: Tidegate (glue) →
 the saturation/clipper plugin (shape) → Levee (final loudness).
 
@@ -38,6 +38,8 @@ and is it better or just louder?
   Safety when monitoring         Unity Gain or delta can be left on and bounced by mistake                 Match, Overflow and Preview are monitoring tools, never saved, and switch themselves off whenever the host renders offline
   Latency                        Changes with lookahead or oversampling (some hosts handle this badly)     Constant latency whatever the settings (388 samples, about 8 ms, at 48 kHz), so Serato and FL never re-sync mid-session
   Presets                        Load a gain that suits someone else's mix                                 Presets never move Push. Pick a preset, press Fill. Lock Output also keeps Ceiling, True Peak and Dither while browsing.
+  Is it ready to ship? (1.1)     Read four meters and the spec sheet yourself                              Delivery Check: one badge (ready / note / fix) against the chosen target, and a card of what to change
+  Stereo linking (1.1)           One link knob (most), or transient and release linking (Pro-L 2)          Transients and Release linked separately; Release Link only ever lowers a gain, so the no-overshoot guarantee stands
 
 4. Engine
 
@@ -69,25 +71,60 @@ window, fully linked) measures the true peak of the limited signal with a sharpe
 interpolator and trims those residuals. Its corrections are tiny, so the peaks it could create in
 turn are negligible.
 
-Attack and Style changes never jump the window: it glides 2 samples per sample, and the moving
-averages grow or shrink over their real history, so automation never clicks.
+Attack, Style, Release and Auto Release changes (1.1) crossfade between two levees. The engine keeps
+two LeveePairs (both channels at one window and one release law). When a setting asks for another
+window or law, the idle pair is set to it, brought up to date by replaying the last maxWindow + 8
+required gains (a short history), seeded with the active pair's release envelope, and the engine
+crossfades to it over 15 ms (raised cosine). Each pair's gain is safe for the samples it is aligned
+to, so any blend of the two is safe too: the guarantee holds by construction, nothing runs backwards
+and no release bends mid-recovery. A change that arrives mid-crossfade waits for it to finish. (1.0
+glided the window 2 samples per sample, which replayed a little of the gain curve in reverse and
+clicked while the levee was working: the click checker found 7 such events, up to 5.4x.)
+
+Release Link (1.1) sits between the two halves of each limiter channel (envelope() then smooth()).
+Each channel may go as low as ReleaseLink x the other channel's release envelope (in dB), which it
+follows down over 10 ms and back up exactly. It only lowers a gain, so the ceiling guarantee is
+untouched, and with full Transient Link (identical envelopes) it changes no bit. Transient Link is
+the 1.0 link parameter (the detector mix, same ID).
 
 Auto release (dual-stage): a slow envelope follows sustained limiting and a fast one recovers from
 single hits back to it. Short peaks recover in milliseconds, dense passages do not pump.
 
 Styles change the release law, attack shape and knee, never the ceiling:
 
-  Style   For                             Behaviour
-  ------- ------------------------------- ------------------------------------------------------------------------------------------
-  Clear   Default, any material           Dual-stage auto release, full attack window: transparent
-  Punch   Hip-hop, trap, drums            Short attack window and quick recovery: transients stay sharp, a little pump when pushed
-  Loud    EDM, club, maximum level        Fast release, short window; its presets pair it with Spillway
-  Glue    Mix bus, drum bus               4 dB soft knee below the ceiling and slower release: denser, glued
-  Safe    Acoustic, classical, podcasts   Long window and slow release: least distortion, least loud
+  Style          For                             Behaviour
+  -------------- ------------------------------- ----------------------------------------------------------------------------------------------------------------------
+  Clear          Default, any material           Dual-stage auto release, full attack window: transparent
+  Punch          Hip-hop, trap, drums            Short attack window and quick recovery: transients stay sharp, a little pump when pushed
+  Loud           EDM, club, maximum level        Fast release, short window; its presets pair it with Spillway
+  Glue           Mix bus, drum bus               4 dB soft knee below the ceiling and slower release: denser, glued
+  Safe           Acoustic, classical, podcasts   Long window and slow release: least distortion, least loud
+  Smooth (1.1)   Vocals, acoustic pop, R&B       1.3x window, 2 dB knee, easy fast stage (0.6x), slow stage 3.5x: THD −73.7 dB at 6 dB of limiting
+  Edge (1.1)     Drums, trap, transients         Shortest window (0.25x), fast stage 0.2x, slow stage 2x engaging in 150 ms: THD −41.3 dB (cleaner than Punch, −37.8)
+
+Knee (fixed in 1.1). The knee is the classic quadratic one: from w below the ceiling the gain
+reduction grows as (over + w)^2 / 4w, which meets "exactly at the ceiling" with the same slope at w
+above it, and is exactly at the ceiling from there on. 1.0 kept the parabola going past w, which
+took more and more off big peaks (a Glue peak 12 dB over came out 4 dB under the ceiling) and, while
+the knee glided to or from 0 on a Style change, asked for hundreds of dB: switching to Glue while
+limiting dropped the output by 92 dB for a third of a second, and switching away from Glue silenced
+it for about 2 seconds.
+
+Ceiling timing (fixed in 1.1). Each stage judges a sample against the ceiling of that sample's own
+moment, read from a short ceiling history: the detector's (one detector delay back), the Crest
+guard's and the safety clamp's. 1.0 read the first two a detector delay early, so while the ceiling
+rose (clicking from Streaming to Club while playing, or automation) the stages allowed a level the
+clamp then cut: hundreds of clamp corners in a test where 1.1 has none.
 
 Spillway: soft clipper at threshold ceiling + 9 dB × (1 − Spillway), run oversampled (Quality
 2x/4x/8x, linear-phase half-band filters). Shape goes from hard (0%) to tanh-soft (100%). Changing
-Quality crossfades between oversampling chains with no click. Latency is padded so it never changes.
+Quality, or switching the Spillway on or off, crossfades between chains (20 ms, raised cosine since
+1.1); a change that arrives mid-fade waits for it to finish (1.0 restarted from the dominant path, a
+step of up to 0.1 when changed twice within 20 ms). Latency is padded so it never changes.
+
+Smoothing (1.1): every continuous control glides on a two-pole (critically damped) smoother, the
+family standard since Starfire 1.1: it starts and ends at zero speed, so an automation step never
+puts a corner into the gain.
 
 True peak: 4x polyphase interpolation (Kaiser-windowed sinc, 128 taps for the limiter and the meter,
 256 taps for the Crest guard) plus a parabolic refinement of the peak between the interpolated
@@ -119,20 +156,36 @@ implies, and warns when the target needs more than 8 dB average limiting.
 5. Controls
 
   Section                                     Controls
-  ------------------------------------------- ------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-  Levee                                       Push (−12 to +24 dB), Ceiling (−12 to 0 dBTP), Style (Clear, Punch, Loud, Glue, Safe), True Peak (on/off)
+  ------------------------------------------- --------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  Levee                                       Push (−12 to +24 dB), Ceiling (−12 to 0 dBTP), Style (Clear, Punch, Loud, Glue, Safe, Smooth, Edge), True Peak (on/off)
   Spillway                                    Amount (0 to 100%), Shape (hard to soft), Quality (2x, 4x, 8x)
-  Timing                                      Attack (0.5 to 5 ms lookahead window), Release (10 to 2000 ms), Auto Release, Link (0 to 100%)
+  Timing                                      Attack (0.5 to 5 ms lookahead window), Release (10 to 2000 ms), Auto Release, Stereo Link: Transients (0 to 100%, ID link) and Release (0 to 100%, ID release_link, 1.1)
   Target                                      Streaming (−14 LUFS / −1 dBTP), Apple Music (−16 / −1), Loud (−9 / −0.5), Club (−7 / −0.3), Broadcast EBU R128 (−23 / −1), Podcast (−16 / −1), Custom (−30 to −4 LUFS)
   Output                                      DC Filter, Dither (Off, 24-bit, 16-bit), Noise Shaping, Bypass
   Monitoring (not automatable, never saved)   Match, Overflow, Downstream Preview (platform), Reset meters
   Session                                     Lock Output, A/B compare, MIDI learn on every control
 
 Easy view: the River display; Target buttons; Fill with its status; the loudness gauge (integrated
-vs target, short-term, true peak); Push, Ceiling, Style and Spillway; Match and Overflow; Downstream
-with Preview. Pro view: everything in Easy, plus Timing, Spillway Shape and Quality, Output (DC,
-dither, shaping), meters with gain reduction split into clipper and limiter, LRA, PLR and the custom
-target.
+vs target, short-term, true peak) with the Delivery badge (click: the card in a pop-up); Push,
+Ceiling, Style and Spillway; Match and Overflow; Downstream with Preview. Pro view: everything in
+Easy, plus Timing (with both link knobs), Spillway Shape and Quality, Output (DC, dither, shaping),
+LRA, PLR, the custom target, and a tabbed panel under the River: METERS (gain reduction split into
+clipper and limiter), HISTORY (the last minute) and DELIVERY (the card; the badge opens it).
+
+Delivery Check (1.1) (Source/DSP/Delivery.h, JUCE-free, unit tested). Inputs: target, target LUFS,
+the Ceiling, True Peak mode, integrated loudness, seconds measured, max true peak, monitoring on.
+Loudness waits for 10 s; a failing true peak shows at once.
+
+  Check        Pass                                                                  Note                                                                                  Fail
+  ------------ --------------------------------------------------------------------- ------------------------------------------------------------------------------------- -----------------------------------------------------------------------
+  Loudness     within 1 LU of the target (Broadcast: 0.5)                            up to 3 LU off (Broadcast: 1); louder than a Streaming / Apple target by any amount   more than 3 LU off (Broadcast: 1)
+  True peak    at most +0.05 dB over the target's limit (Custom: the Ceiling)        up to +0.5 dB                                                                         more; advice names the cause (True Peak off, Ceiling above the limit)
+  Dynamics     PLR 8 LU or more (Loud, Club: 6)                                      under that                                                                            under 4 LU (over-squashed)
+  Streaming    turn-down no more than 1 dB beyond what a master on the target gets   Streaming / Apple targets: more than that                                             (never)
+  Monitoring   (shown only when Match, Overflow or Preview is on)                    on                                                                                    (never)
+
+Loudness History (1.1): 600 points (60 s at 10 per second): short-term, integrated (once valid) and
+the deepest gain reduction of each 0.1 s; cleared with the meters.
 
 6. UI
 
@@ -177,15 +230,29 @@ SoundChangeGate, StateGuard, MidiLearn, PresetManager, the audition player, the 
 controls, the CI validators (pluginval strictness 10, Steinberg VST3 validator, clap-validator), the
 Inno Setup installer, the self-tagging release job and the docs builder.
 
-10. Out of scope for v1
+10. Out of scope (1.1)
 
--   Multiband limiting, mid/side limiting, external sidechain, surround
+-   Multiband limiting, mid/side limiting (held for 1.2: its decode can push L/R past the ceiling,
+    so it needs its own guarantee), external sidechain, surround
 -   Spotify Loud-mode limiter emulation, codec preview
 -   Upward compression and transient emphasis (the separate saturation/clipper plugin covers
     shaping)
 -   macOS builds and code signing (deferred family-wide)
 
-11. Verification (v1.0.0)
+11. Verification (1.1.0)
+
+  Suite                                                              Result
+  ------------------------------------------------------------------ ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  DSP tests (LeveeTests)                                             684 checks pass (519 in 1.0). New: window and style changes while the levee works (25 changes, sharpest 0.93x / 0.94x the steady sound, under the ceiling, no clamp hits), no dropout on any of 49 style-to-style changes, a window change lands on the same sound as a fresh start (< 1e-5), ceiling jumps of 6 dB every 100 ms with no clamp hits, Spillway switched every 8 ms (largest step 0.026), Release Link (right side dips 0.00 / −2.97 / −5.95 dB at 0 / 50 / 100%; the hit itself stays on its side; no bit changes with full Transient Link), THD of the new styles (Smooth −73.7 dB, Edge −41.3 dB), random automation of every control including both links and all seven styles (largest step 0.026, no clamp hits), and every Delivery Check rule
+  Plugin tests (LeveePluginTests)                                    299 checks pass. New: 18 parameters, the renamed link, seven styles; a 1.0 session and a 1.0 user preset open with Release Link 0% and their own settings; 35 programs with the 1.0 numbers unchanged; the Pro tabs (history keeps the last seconds, the badge opens DELIVERY), the badge in both views
+  Click check (LeveeCheck static, CI test LeveeClicks)               1,330 events (every preset: knob jumps, switch flips, preset changes, transport restarts; each on a kick and between kicks): 0 clicks, worst 1.04x. The same check on 1.0.0: 7 clicks in 1,116 events, worst 5.44x (window glides on Attack and Style changes)
+  Preset null test (LeveeCheck render, 1.0.0 vs 1.1.0, Push +6 dB)   23 of 31 programs bit-identical. Differences, all intended: the 6 Glue presets +0.002 to +0.118 dB (knee fix, peaks still at the ceiling), 808 Keeper −0.13 dB and Vocal Forward −0.20 dB (Release Link)
+  1.0 bugs proven and fixed                                          Ceiling jump test: 17 clamp hits on 1.0.0, 0 on 1.1.0. Spillway every 8 ms: largest step 0.100 on 1.0.0 (a click), 0.026 on 1.1.0. Style change while limiting (100 Hz, 6 dB over a −6 dB ceiling): 1.0.0 Clear to Glue fell 92 dB for 0.34 s, Glue to Clear went silent for 2.0 s; 1.1.0 stays at the ceiling both ways
+  pluginval (Linux VST3)                                             Strictness 10: all 25 test groups passed
+  CPU                                                                10 s of stereo at 48 kHz (Spillway 8x) in about 0.8 to 0.95 s on the build machine, the same as 1.0.0 within its measurement noise: the second levee only runs during a crossfade
+  Windows (CI)                                                       pluginval strictness 10, Steinberg VST3 validator, clap-validator, Inno Setup installer, and all of the above
+
+12. Verification (1.0.0)
 
   Suite                             Result
   --------------------------------- ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

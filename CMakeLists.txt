@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Levee VERSION 1.0.0 LANGUAGES C CXX)
+project(Levee VERSION 1.1.0 LANGUAGES C CXX)
 
 # Product identity, shared by the plug-in and the plug-in tests (so the tests check the real values).
 set(LV_PRODUCT_NAME "Levee")
@@ -155,6 +155,23 @@ if(LV_BUILD_PLUGIN)
             juce::juce_audio_utils
             juce::juce_dsp
             juce::juce_recommended_config_flags)
+
+        # Click checker (Tests/LeveeCheck.cpp): the real processor over every factory preset.
+        juce_add_console_app(LeveeCheck PRODUCT_NAME "LeveeCheck")
+        target_sources(LeveeCheck PRIVATE Tests/LeveeCheck.cpp ${LV_PLUGIN_SOURCES} ${LV_UI_SOURCES})
+        target_include_directories(LeveeCheck PRIVATE Source)
+        target_compile_definitions(LeveeCheck PRIVATE
+            JucePlugin_Name="${LV_PRODUCT_NAME}"
+            JucePlugin_Manufacturer="${LV_COMPANY_NAME}"
+            JucePlugin_VersionString="${PROJECT_VERSION}"
+            JUCE_USE_MP3AUDIOFORMAT=1
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0)
+        target_link_libraries(LeveeCheck PRIVATE
+            LeveeDSP
+            juce::juce_audio_utils
+            juce::juce_dsp
+            juce::juce_recommended_config_flags)
     endif()
 endif()
 
@@ -169,6 +186,9 @@ if(LV_BUILD_TESTS)
 
     if(LV_BUILD_PLUGIN)
         add_test(NAME LeveePlugin COMMAND LeveePluginTests)
+        # Fails on any event sharper than 1.25x the sound's own (Tests/LeveeCheck.cpp).
+        add_test(NAME LeveeClicks COMMAND LeveeCheck static)
+        set_tests_properties(LeveeClicks PROPERTIES TIMEOUT 3600)
     endif()
 
     # Verdicts of the Linux pluginval wrapper (tools/run_pluginval_linux.py), checked

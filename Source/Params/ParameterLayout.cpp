@@ -87,7 +87,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     timing->addChild (number (P::attack, "Attack", skewed (0.5f, 5.0f, 0.01f, 1.5f), 1.5f, fmtMs, "ms"),
                       number (P::release, "Release", skewed (10.0f, 2000.0f, 1.0f, 150.0f), 150.0f, fmtMs, "ms"),
                       toggle (P::autoRelease, "Auto Release", true),
-                      number (P::link, "Stereo Link", Range (0.0f, 100.0f, 0.1f), 100.0f, fmtPct, "%"));
+                      number (P::link, "Transient Link", Range (0.0f, 100.0f, 0.1f), 100.0f, fmtPct, "%"),
+                      // 1.1. Sessions and presets from 1.0 open with 0% (their sound: see StateSchema).
+                      number (P::releaseLink, "Release Link", Range (0.0f, 100.0f, 0.1f), 100.0f, fmtPct, "%"));
 
     auto target = std::make_unique<juce::AudioProcessorParameterGroup> ("target", "Target", " | ");
     target->addChild (choice (P::target, "Target", targetNames(), (int) Target::Streaming),

@@ -22,6 +22,76 @@ namespace
     constexpr double kGuardWindowMs = 0.75;    // Crest guard lookahead
     constexpr double kGuardReleaseMs = 40.0;
     constexpr float kMargin = 0.99999f;        // -0.0001 dB: rounding never lands a sample on the wrong side
+    constexpr double kWindowFadeMs = 15.0;     // crossfade between levees on a window change
+    constexpr double kLinkAttackMs = 10.0;     // Release Link: how quickly a channel follows the other down
+}
+
+// --- LeveePair ----------------------------------------------------------------------------------
+void LeveeEngine::LeveePair::prepare (double sr, int maxWindow)
+{
+    for (int c = 0; c < 2; ++c)
+    {
+        lim[(size_t) c].prepare (sr, maxWindow);
+        gainDelay[(size_t) c].resize (maxWindow);
+    }
+}
+
+void LeveeEngine::LeveePair::start (int newWindow, const ReleaseLaw& newLaw)
+{
+    window = newWindow;
+    law = newLaw;
+    for (int c = 0; c < 2; ++c)
+    {
+        lim[(size_t) c].setRelease (law.autoMode, law.releaseMs, law.fastScale, law.slowScale, law.slowAttackMs);
+        lim[(size_t) c].setWindow (newWindow);
+        lim[(size_t) c].snapWindow();
+        gainDelay[(size_t) c].fill (1.0f);   // unity until the limiter's first gains arrive
+    }
+    linkDb = { 0.0f, 0.0f };
+}
+
+void LeveeEngine::LeveePair::process (const float req[2], float releaseLink, float atk, int maxWindow, float g[2]) noexcept
+{
+    float e[2] { lim[0].envelope (req[0]), lim[1].envelope (req[1]) };
+
+    // Release Link: each channel may go as low as the other's release envelope (scaled), which
+    // it follows down over a few ms and back up exactly. Only lowers a gain: always safe.
+    const float envDb[2] { lim[0].envelopeDb(), lim[1].envelopeDb() };
+    for (int c = 0; c < 2; ++c)
+    {
+        const float other = envDb[1 - c];
+        float& f = linkDb[(size_t) c];
+        f = other < f ? other + (f - other) * atk : other;
+        if (f > -1.0e-6f) f = 0.0f;
+        const float wantDb = releaseLink * f;
+        if (wantDb < envDb[c] - 1.0e-4f) e[c] = std::min (e[c], dbToGain (wantDb));
+    }
+
+    const int delay = maxWindow - window;
+    for (int c = 0; c < 2; ++c)
+        g[c] = gainDelay[(size_t) c].process (lim[(size_t) c].smooth (e[c]), delay);
+}
+
+void LeveeEngine::startChange() noexcept
+{
+    const int from = activePair, to = 1 - activePair;
+    auto& next = pairs[(size_t) to];
+    next.start (wantedWindow, wantedLaw);
+    for (int c = 0; c < 2; ++c)
+        next.lim[(size_t) c].setReleaseState (pairs[(size_t) from].lim[(size_t) c].releaseState());
+    next.linkDb = pairs[(size_t) from].linkDb;
+
+    // Bring it up to date: the last replayLength required gains, as if it had always run.
+    // Its first `window` outputs lack history, but they are older than anything read later.
+    const float rl = releaseLinkSm.current();
+    float dummy[2];
+    for (int k = replayLength; k >= 1; --k)
+    {
+        const int i = (historyPos - k) & historyMask;
+        const float req[2] { reqHistory[0][(size_t) i], reqHistory[1][(size_t) i] };
+        next.process (req, rl, linkAttack, maxWindow, dummy);
+    }
+    fadePos = 0;
 }
 
 void LeveeEngine::prepare (double sr)
@@ -32,12 +102,21 @@ void LeveeEngine::prepare (double sr)
     guardWindow = std::max (2, 2 * (int) std::ceil (0.5 * kGuardWindowMs * 0.001 * sampleRate));
     latency = Spillway::kLatency + TruePeakDetector::kDelay + PrecisePeakDetector::kDelay + maxWindow + guardWindow;
 
+    for (auto& pr : pairs) pr.prepare (sampleRate, maxWindow);
+    // The replay must cover the longest gain delay plus the window's own history (see
+    // startChange); the history keeps a little more.
+    replayLength = maxWindow + 8;
+    int hist = 1;
+    while (hist < replayLength + 1) hist <<= 1;
+    for (auto& h : reqHistory) h.assign ((size_t) hist, 1.0f);
+    historyMask = hist - 1;
+    fadeLength = std::max (8, (int) std::lround (kWindowFadeMs * 0.001 * sampleRate));
+    linkAttack = (float) onePoleCoeff (kLinkAttackMs, sampleRate);
+
     for (auto& c : ch)
     {
         c.spill.prepare (sampleRate);
-        c.limiter.prepare (sampleRate, maxWindow);
         c.samplePeakDelay.resize (TruePeakDetector::kDelay);
-        c.gainDelay.resize (maxWindow);
         c.signalDelay.resize (TruePeakDetector::kDelay + maxWindow);
         c.guardSamplePeakDelay.resize (PrecisePeakDetector::kDelay);
         c.guard.prepare (sampleRate, guardWindow);
@@ -47,8 +126,11 @@ void LeveeEngine::prepare (double sr)
         c.preClipDelay.resize (latency);
         c.dryDelay.resize (latency);
     }
-    ceilingToGuard.resize (TruePeakDetector::kDelay + maxWindow);
-    ceilingToOutput.resize (PrecisePeakDetector::kDelay + guardWindow);
+    int ceilingLength = 1;
+    while (ceilingLength < latency + 1) ceilingLength <<= 1;
+    ceilingHistory.assign ((size_t) ceilingLength, 0.0f);
+    ceilingGainHistory.assign ((size_t) ceilingLength, 1.0f);
+    ceilingMask = ceilingLength - 1;
 
     pushGain.prepare (sampleRate, 20.0);
     ceilingDbSm.prepare (sampleRate, 30.0);
@@ -59,6 +141,8 @@ void LeveeEngine::prepare (double sr)
     bypassMix.prepare (sampleRate, 10.0);
     overflowMix.prepare (sampleRate, 10.0);
     monitorGain.prepare (sampleRate, 30.0);
+    transientLinkSm.prepare (sampleRate, 30.0);
+    releaseLinkSm.prepare (sampleRate, 30.0);
 
     inMeter.prepare (sampleRate, false);
     outMeter.prepare (sampleRate, true);
@@ -81,8 +165,6 @@ void LeveeEngine::reset()
         c.spill.reset();
         c.detector.reset();
         c.samplePeakDelay.clear();
-        c.limiter.reset();
-        c.gainDelay.fill (1.0f);   // unity until the limiter's first gains arrive
         c.signalDelay.clear();
         c.guardDetector.reset();
         c.guardSamplePeakDelay.clear();
@@ -93,17 +175,17 @@ void LeveeEngine::reset()
         c.outTp.reset();
         c.ditherError = 0.0f;
     }
-    ceilingToGuard.clear();
-    ceilingToOutput.clear();
     rng.seed (0x4C657665u);   // "Leve": the same dither noise on every run
 
     applyParams();
-    // Start exactly at the current settings: no glide after a reset.
-    for (auto& c : ch)
-    {
-        c.spill.snapToSource (c.spill.currentSource());
-        c.limiter.snapWindow();
-    }
+    // Start exactly at the current settings: no glide or crossfade after a reset.
+    for (auto& c : ch) c.spill.snapToSource (c.spill.currentSource());
+    activePair = 0;
+    fadePos = -1;
+    pairs[0].start (wantedWindow, wantedLaw);
+    pairs[1].start (wantedWindow, wantedLaw);
+    for (auto& h : reqHistory) std::fill (h.begin(), h.end(), 1.0f);
+    historyPos = 0;
     pushGain.reset (pushGain.getTarget());
     ceilingDbSm.reset (ceilingDbSm.getTarget());
     spillAmount.reset (spillAmount.getTarget());
@@ -113,10 +195,12 @@ void LeveeEngine::reset()
     bypassMix.reset (bypassMix.getTarget());
     overflowMix.reset (overflowMix.getTarget());
     monitorGain.reset (monitorGain.getTarget());
-    // The delayed ceilings start at the current one (nothing acts on a fresh start).
-    const float ceil = dbToGain (ceilingDbSm.current());
-    for (int i = 0; i <= TruePeakDetector::kDelay + maxWindow; ++i) ceilingToGuard.process (ceil, 0);
-    for (int i = 0; i <= PrecisePeakDetector::kDelay + guardWindow; ++i) ceilingToOutput.process (ceil, 0);
+    transientLinkSm.reset (transientLinkSm.getTarget());
+    releaseLinkSm.reset (releaseLinkSm.getTarget());
+    // The ceiling history starts at the current one (nothing acts on a fresh start).
+    std::fill (ceilingHistory.begin(), ceilingHistory.end(), ceilingDbSm.current());
+    std::fill (ceilingGainHistory.begin(), ceilingGainHistory.end(), dbToGain (ceilingDbSm.current()));
+    ceilingPos = 0;
 
     wasPlaying = false;
     doMeterReset();
@@ -142,12 +226,9 @@ void LeveeEngine::applyParams() noexcept
                       : p.quality == Quality::X2 ? Spillway::Chain2
                       : p.quality == Quality::X8 ? Spillway::Chain8
                                                  : Spillway::Chain4;
-    for (auto& c : ch)
-    {
-        c.limiter.setWindow (window);
-        c.limiter.setRelease (p.autoRelease, std::clamp (p.releaseMs, 1.0f, 5000.0f), st.fastScale, st.slowScale, st.slowAttackMs);
-        c.spill.setSource (source);
-    }
+    wantedWindow = window + (window & 1);
+    wantedLaw = { p.autoRelease, std::clamp (p.releaseMs, 1.0f, 5000.0f), st.fastScale, st.slowScale, st.slowAttackMs };
+    for (auto& c : ch) c.spill.setSource (source);
 
     pushGain.setTarget (dbToGain (std::clamp (p.pushDb, -48.0f, 48.0f)));
     ceilingDbSm.setTarget (std::clamp (p.ceilingDb, -40.0f, 0.0f));
@@ -158,6 +239,8 @@ void LeveeEngine::applyParams() noexcept
     bypassMix.setTarget (p.bypass ? 1.0f : 0.0f);
     overflowMix.setTarget (p.overflow ? 1.0f : 0.0f);
     monitorGain.setTarget (dbToGain (std::clamp (p.monitorGainDb, -40.0f, 20.0f)));
+    transientLinkSm.setTarget (std::clamp (p.link, 0.0f, 1.0f));
+    releaseLinkSm.setTarget (std::clamp (p.releaseLink, 0.0f, 1.0f));
 }
 
 void LeveeEngine::publish (float inPk, float pushedPk, float outPk, float outTp, float grDb, float clipDb) noexcept
@@ -204,7 +287,6 @@ void LeveeEngine::process (float* left, float* right, int numSamples, const Tran
     const bool shaping = params.noiseShaping;
     const float q = dither == Dither::Bits16 ? 1.0f / 32768.0f : 1.0f / 8388608.0f;
     const bool truePeak = params.truePeak;
-    const float link = std::clamp (params.link, 0.0f, 1.0f);
     const int signalDelay = TruePeakDetector::kDelay + maxWindow;
     const int guardDelay = PrecisePeakDetector::kDelay + guardWindow;
     const int preClipDelay = latency;
@@ -217,8 +299,15 @@ void LeveeEngine::process (float* left, float* right, int numSamples, const Tran
     for (int i = 0; i < numSamples; ++i)
     {
         const float push = pushGain.next();
-        const float ceilDb = ceilingDbSm.next();
-        const float ceil = dbToGain (ceilDb);
+        const float ceilNowDb = ceilingDbSm.next();
+        ceilingHistory[(size_t) ceilingPos] = ceilNowDb;
+        ceilingGainHistory[(size_t) ceilingPos] = dbToGain (ceilNowDb);
+        ceilingPos = (ceilingPos + 1) & ceilingMask;
+        // The ceiling of the sample each stage is judging (see ceilingHistory).
+        const float ceilDb = ceilingAt (TruePeakDetector::kDelay);
+        const float ceil = ceilingGainAt (TruePeakDetector::kDelay);
+        const float ceilAtGuard = ceilingGainAt (signalDelay + PrecisePeakDetector::kDelay);
+        const float ceilAtOutput = ceilingGainAt (signalDelay + guardDelay);
         const float amount = spillAmount.next();
         const float shape = clipShapeSm.next();
         const float knee = kneeSm.next();
@@ -226,9 +315,9 @@ void LeveeEngine::process (float* left, float* right, int numSamples, const Tran
         const float byp = bypassMix.next();
         const float ovf = overflowMix.next();
         const float mon = monitorGain.next();
-        const float clipThr = dbToGain (ceilDb + kSpillwayRangeDb * (1.0f - amount));
-        const float ceilAtGuard = ceilingToGuard.process (ceil, signalDelay);
-        const float ceilAtOutput = ceilingToOutput.process (ceilAtGuard, guardDelay);
+        const float link = transientLinkSm.next();
+        const float relLink = releaseLinkSm.next();
+        const float clipThr = dbToGain (ceilNowDb + kSpillwayRangeDb * (1.0f - amount));
 
         float raw[2], xp[2], xs[2], det[2];
         for (int c = 0; c < 2; ++c)
@@ -265,13 +354,31 @@ void LeveeEngine::process (float* left, float* right, int numSamples, const Tran
         auto need = [&] (float d) { const float r = LimiterChannel::requiredGain (d, ceil, ceilDb, knee); return r < 1.0f ? r * kMargin : 1.0f; };
         const float req[2] { need (d0), need (d1) };
 
-        // Stage 1: the levee.
-        float y1[2], g[2], gd[2];
+        // Stage 1: the levee. A window or release change starts the other pair and crossfades to it.
+        if (fadePos < 0)
+        {
+            const auto& active = pairs[(size_t) activePair];
+            if (active.window != wantedWindow || ! (active.law == wantedLaw)) startChange();
+        }
+        float g[2];
+        pairs[(size_t) activePair].process (req, relLink, linkAttack, maxWindow, g);
+        if (fadePos >= 0)
+        {
+            float gn[2];
+            pairs[(size_t) (1 - activePair)].process (req, relLink, linkAttack, maxWindow, gn);
+            ++fadePos;
+            const float a = 0.5f - 0.5f * (float) std::cos (kPi * (double) fadePos / (double) fadeLength);
+            for (int c = 0; c < 2; ++c) g[c] += (gn[c] - g[c]) * a;
+            if (fadePos >= fadeLength) { activePair = 1 - activePair; fadePos = -1; }
+        }
+        reqHistory[0][(size_t) historyPos] = req[0];
+        reqHistory[1][(size_t) historyPos] = req[1];
+        historyPos = (historyPos + 1) & historyMask;
+
+        float y1[2], gd[2];
         for (int c = 0; c < 2; ++c)
         {
             auto& s = ch[(size_t) c];
-            const float gl = s.limiter.process (req[c]);
-            g[c] = s.gainDelay.process (gl, maxWindow - s.limiter.window());   // align to the constant latency
             y1[c] = s.signalDelay.process (xs[c], signalDelay) * g[c];
             const float tp = s.guardDetector.push (y1[c]);
             const float sp = s.guardSamplePeakDelay.process (std::abs (y1[c]), PrecisePeakDetector::kDelay);

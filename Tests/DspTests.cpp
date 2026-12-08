@@ -14,6 +14,7 @@
 // unreachable, matches a real render) and CPU cost.
 
 #include "DSP/Fill.h"
+#include "DSP/Delivery.h"
 #include "DSP/LeveeEngine.h"
 
 #include <algorithm>
@@ -592,7 +593,7 @@ void testGainLawReleaseLink()
 void testDistortion()
 {
     section ("Limiter: distortion per style (100 Hz sine, 6 dB of limiting)");
-    double clearThd = 0.0, safeThd = 0.0, loudThd = 0.0;
+    double clearThd = 0.0, safeThd = 0.0, loudThd = 0.0, punchThd = 0.0, edgeThd = 0.0, smoothThd = 0.0;
     for (int style = 0; style < kNumStyles; ++style)
     {
         auto p = baseParams();
@@ -606,13 +607,19 @@ void testDistortion()
         for (int k = 2; k <= 9; ++k) { const double a = goertzel (out.l, 48000, 38400, 100.0 * k); h += a * a; }
         const double thd = dB (std::sqrt (h) / f0);
         std::printf ("  %-5s THD %.1f dB\n", styleDef ((Style) style).name, thd);
-        // Punch and Loud trade a little distortion for loudness, like every "aggressive" limiter.
-        const bool fast = style == (int) Style::Punch || style == (int) Style::Loud;
+        // Punch, Loud and Edge trade a little distortion for loudness or attack, like every
+        // "aggressive" limiter; Edge must still be no dirtier than Punch on a sustained tone.
+        const bool fast = style == (int) Style::Punch || style == (int) Style::Loud || style == (int) Style::Edge;
         CHECK (thd < (fast ? -35.0 : -55.0), "%s: THD %.1f dB", styleDef ((Style) style).name, thd);
         if (style == (int) Style::Clear) clearThd = thd;
         if (style == (int) Style::Safe) safeThd = thd;
         if (style == (int) Style::Loud) loudThd = thd;
+        if (style == (int) Style::Punch) punchThd = thd;
+        if (style == (int) Style::Edge) edgeThd = thd;
+        if (style == (int) Style::Smooth) smoothThd = thd;
     }
+    CHECK (edgeThd <= punchThd + 0.5, "Edge no dirtier than Punch (%.1f, %.1f)", edgeThd, punchThd);
+    CHECK (smoothThd <= clearThd, "Smooth cleaner than Clear (%.1f, %.1f)", smoothThd, clearThd);
     CHECK (safeThd <= clearThd + 0.5 && clearThd <= loudThd + 0.5, "Safe <= Clear <= Loud distortion (%.1f, %.1f, %.1f)", safeThd, clearThd, loudThd);
 }
 
@@ -785,13 +792,14 @@ void testAutomationAndRepeatability()
             q.ceilingDb = -0.5f - 3.0f * (rnd.next() + 1.0f) * 0.5f;
             q.spillway = std::max (0.0f, rnd.next());
             q.clipShape = 0.5f * (rnd.next() + 1.0f);
-            q.style = (Style) ((int) ((rnd.next() + 1.0f) * 2.49f));
+            q.style = (Style) ((int) ((rnd.next() + 1.0f) * 0.5f * (kNumStyles - 0.01f)));
             q.quality = (Quality) ((int) ((rnd.next() + 1.0f) * 1.49f));
             q.attackMs = 0.5f + 2.25f * (rnd.next() + 1.0f);
             q.releaseMs = 20.0f + 400.0f * (rnd.next() + 1.0f);
             q.autoRelease = rnd.next() > 0.0f;
             q.truePeak = rnd.next() > -0.5f;
             q.link = 0.5f * (rnd.next() + 1.0f);
+            q.releaseLink = 0.5f * (rnd.next() + 1.0f);
             e->setParams (q);
             const int m = std::min (256, in.size() - i);
             e->process (out.l.data() + i, out.r.data() + i, m);
@@ -801,6 +809,7 @@ void testAutomationAndRepeatability()
         // A 180 Hz sine at <= 0 dBFS moves at most 0.024 per sample.
         CHECK (worst < 0.04f, "random automation every block: largest step %.4f", worst);
         CHECK (peakOf (out.l) <= 1.0f, "and never above full scale");
+        CHECK (e->getVisualState().clampCount.load() == 0, "and the safety clamp never acts (%u hits)", e->getVisualState().clampCount.load());
     }
 
     // Repeatability: block size does not change a single bit.
@@ -837,6 +846,297 @@ void testAutomationAndRepeatability()
                            + 2 * (int) std::ceil (0.0025 * sr) + 2 * (int) std::ceil (0.000375 * sr);
         CHECK (e->getLatencySamples() == expected, "%.0f Hz: latency %d (expected %d)", sr, e->getLatencySamples(), expected);
         CHECK (e->getVisualState().clampCount.load() == 0, "%.0f Hz: no clamp hits", sr);
+    }
+}
+
+// =====================================================================================
+/** Largest second difference |x[n] - 2x[n-1] + x[n-2]| of both channels from `from` on. */
+float sharpest (const Stereo& s, int from)
+{
+    float m = 0.0f;
+    for (int i = std::max (2, from); i < s.size(); ++i)
+    {
+        const size_t k = (size_t) i;
+        m = std::max ({ m, std::abs (s.l[k] - 2.0f * s.l[k - 1] + s.l[k - 2]), std::abs (s.r[k] - 2.0f * s.r[k - 1] + s.r[k - 2]) });
+    }
+    return m;
+}
+
+void testWindowChangesAndReleaseLink()
+{
+    section ("1.1: window changes (Attack, Style) and Release Link");
+
+    // A 100 Hz tone whose level swings 10 dB three times a second: the levee is always moving,
+    // which is when a window change used to click (the 1.0 glide ran the gain curve backwards).
+    const auto swell = makeSignal (48000 * 3, [] (int i, int c)
+    {
+        const float a = dbToGain (-5.0f + 5.0f * (float) std::sin (2.0 * kPi * 3.0 * i / kSr));
+        return sine (i, 100.0, kSr, a, c * 0.3);
+    });
+    for (bool tp : { false, true })
+    {
+        const char* mode = tp ? "true peak" : "sample peak";
+        auto p = baseParams();
+        p.ceilingDb = -6.0f;
+        p.truePeak = tp;
+        // The reference: the sharpest the steady sound gets, over every style at both attack extremes.
+        float steady = 0.0f;
+        for (int st = 0; st < kNumStyles; ++st)
+            for (float atk : { 0.5f, 5.0f })
+            {
+                auto q = p;
+                q.style = (Style) st;
+                q.attackMs = atk;
+                auto control = makeEngine (q);
+                steady = std::max (steady, sharpest (run (*control, swell, 128), 9600));
+            }
+
+        // Attack and Style changed every 60 ms between the extremes (each change crossfades).
+        auto e = makeEngine (p);
+        int k = 0;
+        const auto out = run (*e, swell, 128, [&k] (LeveeEngine& en, int i)
+        {
+            if (i % 2880 != 0) return;
+            auto q = en.getParams();
+            ++k;
+            q.attackMs = (k & 1) ? 0.5f : 5.0f;
+            q.style = (Style) (k % kNumStyles);
+            en.setParams (q);
+        });
+        const float r = sharpest (out, 9600) / steady;
+        std::printf ("  %s: %d changes of Attack and Style, sharpest %.3fx the steady sound\n", mode, k, r);
+        CHECK (r < 1.25f, "%s: window and style changes stay click-free (%.3fx)", mode, r);
+        const float pk = std::max (peakOf (out.l), peakOf (out.r));
+        CHECK (pk <= dbToGain (-6.0f) * 1.00001f, "%s: under the ceiling through every change (%.4f dB)", mode, dB (pk));
+        CHECK (e->getVisualState().clampCount.load() == 0, "%s: the crossfaded gain never needed the safety clamp", mode);
+    }
+
+    // No dropouts: every style to every other one while limiting (1.0 dropped the sound out for
+    // up to a second going to or from Glue: its knee formula blew up while the knee glided).
+    {
+        const auto tone = makeSignal (48000, [] (int i, int) { return sine (i, 100.0, kSr, 0.9f); });
+        float worst = 1.0f;
+        for (int a = 0; a < kNumStyles; ++a)
+            for (int b = 0; b < kNumStyles; ++b)
+            {
+                auto p = baseParams();
+                p.ceilingDb = -6.0f;
+                p.truePeak = false;
+                p.style = (Style) a;
+                auto e = makeEngine (p);
+                const auto out = run (*e, tone, 128, [b] (LeveeEngine& en, int i) { if (i == 24064) { auto q = en.getParams(); q.style = (Style) b; en.setParams (q); } });
+                // Lowest 5 ms peak after the change, against the ceiling.
+                for (int i = 24064; i + 240 <= out.size(); i += 240)
+                    worst = std::min (worst, peakOf (std::vector<float> (out.l.begin() + i, out.l.begin() + i + 240)) / dbToGain (-6.0f));
+            }
+        std::printf ("  style changes while limiting: lowest level %.2f dB under the ceiling\n", -dB (worst));
+        CHECK (dB (worst) > -1.0, "no dropout on any of %d style changes (lowest %.2f dB)", kNumStyles * kNumStyles, dB (worst));
+    }
+
+    // A window change mid-song lands on the same sound a fresh start at that window makes, once
+    // the release has settled (the crossfade is a route, not a different destination).
+    {
+        auto p = baseParams();
+        p.ceilingDb = -6.0f;
+        p.truePeak = false;
+        p.autoRelease = false;
+        p.releaseMs = 20.0f;
+        auto changed = makeEngine (p);
+        const auto in = makeSignal (48000 * 2, [] (int i, int) { return sine (i, 200.0, kSr, 0.9f); });
+        const auto a = run (*changed, in, 256, [] (LeveeEngine& en, int i) { if (i == 24064) { auto q = en.getParams(); q.attackMs = 4.0f; en.setParams (q); } });
+        p.attackMs = 4.0f;
+        auto fresh = makeEngine (p);
+        const auto b = run (*fresh, in, 256);
+        float diff = 0.0f;
+        for (int i = 72000; i < in.size(); ++i) diff = std::max (diff, std::abs (a.l[(size_t) i] - b.l[(size_t) i]));
+        CHECK (diff < 1.0e-5f, "after a window change: the same output as a fresh start (%.2g)", diff);
+    }
+
+    // The ceiling moving up and down (Target buttons, automation) while the levee works: every
+    // stage judges a sample against that sample's own ceiling, so the clamp never has to act
+    // (1.0 read the stages' ceilings a detector delay early: hundreds of clamp corners).
+    {
+        auto p = baseParams();
+        p.pushDb = 9.0f;
+        auto e = makeEngine (p);
+        const auto in = music (48000 * 3, kSr, 0.8f);
+        int k = 0;
+        const auto out = run (*e, in, 256, [&k] (LeveeEngine& en, int i)
+        {
+            if (i % 4800 != 0) return;
+            auto q = en.getParams();
+            q.ceilingDb = (++k & 1) ? -0.1f : -6.0f;
+            en.setParams (q);
+        });
+        CHECK (e->getVisualState().clampCount.load() == 0, "ceiling jumps of 6 dB every 100 ms: no clamp hits (%u)", e->getVisualState().clampCount.load());
+        CHECK (std::max (peakOf (out.l), peakOf (out.r)) <= dbToGain (-0.1f) * 1.00001f, "and under the highest ceiling");
+    }
+
+    // Spillway on/off and Quality changed faster than its 20 ms crossfade: each change waits
+    // for the last one (1.0 restarted from the dominant path mid-fade, a step in the output).
+    {
+        auto p = baseParams();
+        p.pushDb = 9.0f;
+        p.spillway = 0.6f;
+        p.ceilingDb = -3.0f;
+        const auto in = makeSignal (48000 * 2, [] (int i, int) { return sine (i, 180.0, kSr, 0.7f); });
+        auto e = makeEngine (p);
+        int k = 0;
+        const auto out = run (*e, in, 128, [&k] (LeveeEngine& en, int i)
+        {
+            if (i % 384 != 0) return;   // every 8 ms
+            auto q = en.getParams();
+            ++k;
+            q.spillway = (k % 3 == 0) ? 0.0f : 0.6f;
+            q.quality = (Quality) (k % kNumQualities);
+            en.setParams (q);
+        });
+        float worst = 0.0f;
+        for (int i = 9600; i < out.size(); ++i) worst = std::max (worst, std::abs (out.l[(size_t) i] - out.l[(size_t) i - 1]));
+        // A 180 Hz sine at the -3 dB ceiling moves at most 0.017 per sample; clipped edges a little more.
+        CHECK (worst < 0.03f, "Spillway switched every 8 ms: largest step %.4f", worst);
+    }
+
+    // Release Link. Left: 60 ms bursts at 0 dBFS every 0.4 s; right: a steady quiet tone.
+    // Transient Link 0, so only the release can be shared.
+    const auto bursts = makeSignal (48000 * 2, [] (int i, int c)
+    {
+        if (c == 1) return sine (i, 300.0, kSr, 0.3f);
+        return (i % 19200) < 2880 ? sine (i, 200.0) : 0.0f;
+    });
+    auto rightDip = [&] (float releaseLink, Stereo* outOut = nullptr)
+    {
+        auto p = baseParams();
+        p.ceilingDb = -6.0f;
+        p.truePeak = false;
+        p.link = 0.0f;
+        p.releaseLink = releaseLink;
+        p.releaseMs = 300.0f;
+        auto e = makeEngine (p);
+        const auto out = run (*e, bursts, 256);
+        if (outOut != nullptr) *outOut = out;
+        // Deepest drop of the right channel's 10 ms peak level after the first second.
+        float lo = 1.0f;
+        for (int i = 48000; i + 480 <= out.size(); i += 480)
+            lo = std::min (lo, peakOf (std::vector<float> (out.r.begin() + i, out.r.begin() + i + 480)));
+        CHECK (e->getVisualState().clampCount.load() == 0, "release link %.0f%%: no clamp hits", releaseLink * 100.0f);
+        return dB (lo / 0.3f);
+    };
+    const double d0 = rightDip (0.0f), d50 = rightDip (0.5f);
+    Stereo full;
+    const double d100 = rightDip (1.0f, &full);
+    std::printf ("  release link: right channel dips %.2f / %.2f / %.2f dB at 0 / 50 / 100%%\n", d0, d50, d100);
+    CHECK (std::abs (d0) < 0.05, "release link 0: the quiet side is untouched (%.2f dB)", d0);
+    CHECK (d100 < -3.0, "release link 100%%: the quiet side recovers with the loud one (%.2f dB)", d100);
+    CHECK (d50 < -0.5 && d50 > d100 * 0.75, "release link 50%%: about half the shared release (%.2f dB)", d50);
+    CHECK (peakOf (full.r) <= dbToGain (-6.0f) * 1.00001f || peakOf (full.r) <= 0.3f * 1.0001f, "release link: the right side never louder than it came in");
+    // It shares the recovery, not the hit: the quiet side is still near full level 2 ms into a burst.
+    {
+        const int L = makeEngine (baseParams())->getLatencySamples();
+        const int at = 2 * 19200 + L + 96;   // 2 ms into the third burst, at the output
+        const float early = peakOf (std::vector<float> (full.r.begin() + at - 96, full.r.begin() + at));
+        const float before = peakOf (std::vector<float> (full.r.begin() + at - 2880, full.r.begin() + at - 2400));
+        CHECK (dB (early / std::max (before, 1.0e-6f)) > -1.0, "release link: the hit itself stays on its own side (%.2f dB)", dB (early / std::max (before, 1.0e-6f)));
+    }
+
+    // With full Transient Link the channels already move together: Release Link changes nothing.
+    {
+        auto p = baseParams();
+        p.pushDb = 6.0f;
+        p.link = 1.0f;
+        const auto in = music (48000 * 2, kSr, 0.8f);
+        p.releaseLink = 0.0f;
+        auto a = makeEngine (p);
+        const auto oa = run (*a, in, 256);
+        p.releaseLink = 1.0f;
+        auto b = makeEngine (p);
+        const auto ob = run (*b, in, 256);
+        CHECK (oa.l == ob.l && oa.r == ob.r, "full transient link: release link changes no bit");
+    }
+}
+
+// =====================================================================================
+void testDeliveryCheck()
+{
+    section ("1.1: Delivery Check rules");
+    auto make = [] (Target t, float integrated, float tp, float seconds = 60.0f)
+    {
+        DeliveryInput in;
+        in.target = t;
+        in.targetLufs = targetDef (t).lufs;
+        in.ceilingParamDb = targetDef (t).ceilingDb;
+        in.integrated = integrated;
+        in.maxTruePeakDb = tp;
+        in.seconds = seconds;
+        return in;
+    };
+    auto item = [] (const DeliveryReport& r, const char* name) -> const DeliveryItem*
+    {
+        for (int k = 0; k < r.count; ++k) if (r.items[(size_t) k].name == name) return &r.items[(size_t) k];
+        return nullptr;
+    };
+
+    // A clean streaming master: everything passes.
+    {
+        const auto r = checkDelivery (make (Target::Streaming, -14.2f, -1.05f));
+        CHECK (r.overall == Verdict::Pass && r.notes == 0 && r.fails == 0, "streaming master on target: ready (%d notes, %d fails)", r.notes, r.fails);
+    }
+    // Waiting for programme; a true-peak failure shows at once.
+    {
+        const auto r = checkDelivery (make (Target::Streaming, -14.0f, -1.2f, 4.0f));
+        CHECK (r.overall == Verdict::Waiting, "4 s measured: still listening");
+        const auto f = checkDelivery (make (Target::Streaming, -14.0f, 0.3f, 4.0f));
+        CHECK (f.overall == Verdict::Fail && item (f, "True peak")->verdict == Verdict::Fail, "a true peak 1.3 dB over the limit fails at once");
+    }
+    // Loudness: louder than a streaming target is a note; too quiet fails.
+    {
+        const auto loud = checkDelivery (make (Target::Streaming, -9.0f, -1.0f));
+        CHECK (item (loud, "Loudness")->verdict == Verdict::Note, "5 LU over a streaming target: a note (services turn it down)");
+        CHECK (item (loud, "Streaming")->verdict == Verdict::Note, "and the streaming turn-down is noted");
+        const auto quiet = checkDelivery (make (Target::Streaming, -18.5f, -3.0f));
+        CHECK (item (quiet, "Loudness")->verdict == Verdict::Fail && quiet.overall == Verdict::Fail, "4.5 LU under the target fails");
+        CHECK (item (quiet, "Loudness")->advice.find ("FILL") != std::string::npos, "and says to press FILL");
+        const auto club = checkDelivery (make (Target::Club, -2.5f, -0.3f));
+        CHECK (item (club, "Loudness")->verdict == Verdict::Fail, "4.5 LU over a club target fails (not a streaming target)");
+        const auto clubOk = checkDelivery (make (Target::Club, -7.3f, -0.31f));
+        CHECK (item (clubOk, "Streaming")->verdict == Verdict::Pass, "a club master's streaming turn-down is expected, not a note");
+    }
+    // EBU R128 is strict: +/-0.5 LU.
+    {
+        const auto r = checkDelivery (make (Target::Broadcast, -22.2f, -10.0f));
+        CHECK (item (r, "Loudness")->verdict == Verdict::Note, "broadcast 0.8 LU over: a note (R128 allows 0.5)");
+        CHECK (item (r, "Streaming") == nullptr, "broadcast: no streaming row");
+        const auto f = checkDelivery (make (Target::Broadcast, -21.5f, -10.0f));
+        CHECK (item (f, "Loudness")->verdict == Verdict::Fail, "broadcast 1.5 LU over fails");
+    }
+    // True peak advice: True Peak off, or a Ceiling above the target's limit.
+    {
+        auto in = make (Target::Streaming, -14.0f, -0.2f);
+        in.truePeakMode = false;
+        const auto r = checkDelivery (in);
+        CHECK (item (r, "True peak")->verdict == Verdict::Fail && item (r, "True peak")->advice.find ("TRUE PEAK") != std::string::npos, "true peak over with True Peak off: says to turn it on");
+        in.truePeakMode = true;
+        in.ceilingParamDb = -0.1f;
+        const auto c = checkDelivery (in);
+        CHECK (item (c, "True peak")->advice.find ("Ceiling") != std::string::npos, "ceiling above the target's limit: says to set it");
+        auto custom = make (Target::Custom, -14.0f, -3.04f);
+        custom.ceilingParamDb = -3.0f;
+        custom.targetLufs = -14.0f;
+        CHECK (item (checkDelivery (custom), "True peak")->verdict == Verdict::Pass, "custom target: the limit is the Ceiling");
+    }
+    // Dynamics: PLR.
+    {
+        CHECK (item (checkDelivery (make (Target::Streaming, -14.0f, -1.0f)), "Dynamics")->verdict == Verdict::Pass, "PLR 13: passes");
+        CHECK (item (checkDelivery (make (Target::Streaming, -7.0f, -1.0f)), "Dynamics")->verdict == Verdict::Note, "PLR 6 on a streaming target: a note");
+        CHECK (item (checkDelivery (make (Target::Club, -7.0f, -0.3f)), "Dynamics")->verdict == Verdict::Pass, "PLR 6.7 on a club target: passes");
+        CHECK (item (checkDelivery (make (Target::Club, -3.5f, -0.3f)), "Dynamics")->verdict == Verdict::Fail, "PLR 3.2: over-squashed");
+    }
+    // Monitoring left on.
+    {
+        auto in = make (Target::Streaming, -14.0f, -1.0f);
+        in.monitoring = true;
+        const auto r = checkDelivery (in);
+        CHECK (item (r, "Monitoring") != nullptr && r.overall == Verdict::Note, "MATCH / OVERFLOW / PREVIEW on: a note");
     }
 }
 
@@ -913,6 +1213,8 @@ int main()
     testSpillwayInEngine();
     testDitherDcAndReset();
     testAutomationAndRepeatability();
+    testWindowChangesAndReleaseLink();
+    testDeliveryCheck();
     testFill();
     testCpu();
 

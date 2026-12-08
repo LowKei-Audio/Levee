@@ -22,7 +22,8 @@ inline constexpr const char* quality      = "quality";        // 2x / 4x / 8x
 inline constexpr const char* attack       = "attack";         // ms (lookahead window)
 inline constexpr const char* release      = "release";        // ms
 inline constexpr const char* autoRelease  = "auto_release";
-inline constexpr const char* link         = "link";           // %
+inline constexpr const char* link         = "link";           // % Transient Link (named "Stereo Link" in 1.0)
+inline constexpr const char* releaseLink  = "release_link";   // % (1.1)
 
 // --- Target -----------------------------------------------------------------------------------
 inline constexpr const char* target       = "target";

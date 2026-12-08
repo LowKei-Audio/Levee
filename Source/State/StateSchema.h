@@ -18,7 +18,8 @@
 
 namespace lv::state
 {
-inline constexpr int kCurrentVersion = 1;
+// 1: Levee 1.0.   2: Levee 1.1 (Release Link).
+inline constexpr int kCurrentVersion = 2;
 
 inline const juce::Identifier kRootType     ("Levee");
 inline const juce::Identifier kStateVersion ("stateVersion");

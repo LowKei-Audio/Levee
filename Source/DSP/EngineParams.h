@@ -6,9 +6,10 @@
 
 namespace lv
 {
-/** Limiting styles: release law, attack window and knee (never the ceiling). */
-enum class Style : int { Clear = 0, Punch, Loud, Glue, Safe };
-inline constexpr int kNumStyles = 5;
+/** Limiting styles: release law, attack window and knee (never the ceiling).
+    New styles are only ever appended: saved sessions store the index. */
+enum class Style : int { Clear = 0, Punch, Loud, Glue, Safe, Smooth, Edge };
+inline constexpr int kNumStyles = 7;
 
 /** Spillway clipper oversampling. */
 enum class Quality : int { X2 = 0, X4, X8 };
@@ -63,7 +64,8 @@ struct EngineParams
     float attackMs = 2.0f;         // lookahead window (scaled by the style)
     float releaseMs = 150.0f;
     bool  autoRelease = true;
-    float link = 1.0f;             // stereo link 0..1
+    float link = 1.0f;             // transient link 0..1: how much each channel's peaks pull the other down
+    float releaseLink = 0.0f;      // release link 0..1: how much the channels recover together
 
     // Output.
     bool   dcFilter = false;

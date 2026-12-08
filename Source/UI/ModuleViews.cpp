@@ -492,4 +492,253 @@ void MonitorStrip::paint (juce::Graphics& g)
     g.setFont (Theme::labelFont (11.0f));
     g.drawFittedText (text, info.toNearestInt(), juce::Justification::centredLeft, 2);
 }
+// --- Delivery Check -----------------------------------------------------------------------------
+lv::DeliveryReport currentDelivery (LeveeProcessor& p, const Telemetry& t)
+{
+    auto& s = p.getState();
+    auto plain = [&s] (const char* id) { return s.getRawParameterValue (id)->load(); };
+    lv::DeliveryInput in;
+    in.target = (lv::Target) juce::jlimit (0, lv::kNumTargets - 1, juce::roundToInt (plain (lv::pid::target)));
+    in.targetLufs = p.targetLufs();
+    in.ceilingParamDb = plain (lv::pid::ceiling);
+    in.truePeakMode = plain (lv::pid::truePeak) >= 0.5f;
+    in.integrated = t.integrated;
+    in.seconds = t.seconds;
+    in.maxTruePeakDb = t.maxTpDb;
+    in.monitoring = p.isMonitoring();
+    return lv::checkDelivery (in);
+}
+
+juce::Colour verdictColour (lv::Verdict v)
+{
+    switch (v)
+    {
+        case lv::Verdict::Pass: return juce::Colour (0xff7ee8a6);
+        case lv::Verdict::Note: return kSpill;
+        case lv::Verdict::Fail: return kHeld;
+        case lv::Verdict::Waiting: break;
+    }
+    return kScreenDim;
+}
+
+juce::String DeliveryBadge::describe (const lv::DeliveryReport& r, LeveeProcessor& p)
+{
+    const int t = juce::jlimit (0, lv::kNumTargets - 1, juce::roundToInt (p.getState().getRawParameterValue (lv::pid::target)->load()));
+    const juce::String target = juce::String (lv::targetDef ((lv::Target) t).shortName);
+    switch (r.overall)
+    {
+        case lv::Verdict::Pass: return "READY FOR " + target;
+        case lv::Verdict::Note: return "CHECK: " + juce::String (r.notes) + (r.notes == 1 ? " NOTE" : " NOTES");
+        case lv::Verdict::Fail: return "FIX: " + juce::String (r.fails) + (r.fails == 1 ? " ISSUE" : " ISSUES");
+        case lv::Verdict::Waiting: break;
+    }
+    return "LISTENING";
+}
+
+void DeliveryBadge::refresh()
+{
+    const auto r = currentDelivery (proc, tm);
+    juce::String t = r.overall == lv::Verdict::Waiting
+        ? "LISTENING  " + juce::String ((int) juce::jmin (lv::kDeliveryMinSeconds, juce::jmax (0.0f, tm.seconds))) + " / " + juce::String ((int) lv::kDeliveryMinSeconds) + " s"
+        : describe (r, proc);
+    if (r.overall != verdict || t != text)
+    {
+        verdict = r.overall;
+        text = t;
+        setTooltip ("Delivery Check: is this master ready for its target? Click for the details.");
+        repaint();
+    }
+}
+
+void DeliveryBadge::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    Theme::get().drawScreen (g, r);
+    const auto c = verdictColour (verdict);
+    if (isMouseOver()) { g.setColour (c.withAlpha (0.12f)); g.fillRoundedRectangle (r.reduced (2.0f), 5.0f); }
+    r = r.reduced (10.0f, 0.0f);
+    // The verdict mark: a filled dot, or a ring while listening.
+    const auto dot = r.removeFromLeft (14.0f).withSizeKeepingCentre (11.0f, 11.0f);
+    g.setColour (c);
+    if (verdict == lv::Verdict::Waiting) g.drawEllipse (dot.reduced (1.0f), 1.6f); else g.fillEllipse (dot);
+    r.removeFromLeft (8.0f);
+    g.setColour (kScreenDim);
+    g.setFont (Theme::labelFont (10.0f));
+    g.drawText ("DELIVERY", r.removeFromLeft (64.0f), juce::Justification::centredLeft);
+    g.setColour (verdict == lv::Verdict::Waiting ? kScreenText : c);
+    g.setFont (Theme::labelFont (12.0f));
+    auto chevron = r.removeFromRight (12.0f);
+    g.drawFittedText (text, r.toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
+    g.setColour (kScreenDim);
+    juce::Path p;
+    const float cx = chevron.getCentreX(), cy = chevron.getCentreY();
+    p.startNewSubPath (cx - 3.0f, cy - 5.0f);
+    p.lineTo (cx + 2.0f, cy);
+    p.lineTo (cx - 3.0f, cy + 5.0f);
+    g.strokePath (p, juce::PathStrokeType (1.6f));
+}
+
+DeliveryCard::DeliveryCard (LeveeProcessor& p, const Telemetry& t, bool live) : proc (p), tm (t)
+{
+    refresh();
+    if (live) startTimerHz (8);
+}
+
+void DeliveryCard::refresh()
+{
+    rep = currentDelivery (proc, tm);
+    repaint();
+}
+
+void DeliveryCard::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    Theme::get().drawScreen (g, r);
+    r = r.reduced (10.0f, 6.0f);
+    if (rep.count == 0) return;
+    const float rowH = r.getHeight() / (float) rep.count;
+    for (int k = 0; k < rep.count; ++k)
+    {
+        const auto& it = rep.items[(size_t) k];
+        auto row = r.removeFromTop (rowH);
+        const auto c = verdictColour (it.verdict);
+        auto mark = row.removeFromLeft (16.0f);
+        const auto dot = juce::Rectangle<float> (9.0f, 9.0f).withCentre ({ mark.getCentreX(), row.getY() + juce::jmin (rowH * 0.5f, 10.0f) });
+        g.setColour (c);
+        if (it.verdict == lv::Verdict::Waiting) g.drawEllipse (dot.reduced (0.8f), 1.4f); else g.fillEllipse (dot);
+        row.removeFromLeft (6.0f);
+
+        // First line: name and reading. Second line (when there is room): what to do.
+        const bool two = rowH >= 30.0f;
+        auto top = two ? row.removeFromTop (juce::jmin (16.0f, rowH * 0.5f)) : row;
+        g.setColour (kScreenText);
+        g.setFont (Theme::labelFont (11.0f));
+        g.drawText (juce::String (it.name).toUpperCase(), top.removeFromLeft (92.0f), juce::Justification::centredLeft);
+        g.setColour (it.verdict == lv::Verdict::Waiting ? kScreenDim : c);
+        g.setFont (Theme::valueFont (11.5f));
+        if (two) g.drawText (juce::String (it.value), top, juce::Justification::centredLeft);
+        else     g.drawFittedText (juce::String (it.value) + "   " + juce::String (it.advice), top.toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
+        if (two)
+        {
+            g.setColour (kScreenDim);
+            g.setFont (Theme::labelFont (10.0f));
+            g.drawFittedText (juce::String (it.advice), row.withTrimmedLeft (0.0f).toNearestInt(), juce::Justification::topLeft, 2, 0.85f);
+        }
+    }
+}
+
+// --- LoudnessHistory ------------------------------------------------------------------------------
+void LoudnessHistory::accumulate (const Telemetry& t, float dt)
+{
+    if (t.resets != lastResets)
+    {
+        // Meters were reset (RESET, a new playback pass, Fill): a fresh minute.
+        lastResets = t.resets;
+        points.fill ({});
+        stored = 0;
+        head = 0;
+        clock = 0.0f;
+        grHeld = 0.0f;
+    }
+    grHeld = juce::jmin (grHeld, t.grDb);
+    clock += dt;
+    if (clock < 0.1f) return;
+    clock -= 0.1f;
+    if (clock > 0.1f) clock = 0.0f;   // after a stall, do not catch up with a burst
+    head = (head + 1) % kPoints;
+    points[(size_t) head] = { t.shortTerm, t.hasIntegrated() ? t.integrated : -150.0f, grHeld };
+    stored = juce::jmin (kPoints, stored + 1);
+    grHeld = 0.0f;
+}
+
+void LoudnessHistory::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    Theme::get().drawScreen (g, r);
+    r = r.reduced (8.0f, 6.0f);
+    auto axis = r.removeFromLeft (30.0f);
+    auto times = r.removeFromBottom (12.0f);
+
+    constexpr float lo = -30.0f, hi = -4.0f, grRange = 12.0f;
+    auto y = [&] (float lufs) { return r.getBottom() - (juce::jlimit (lo, hi, lufs) - lo) / (hi - lo) * r.getHeight(); };
+    auto x = [&] (int age) { return r.getRight() - (float) age / (float) (kPoints - 1) * r.getWidth(); };   // age 0 = now
+
+    // Grid and labels.
+    g.setFont (Theme::valueFont (9.5f));
+    for (int l = -30; l <= -6; l += 6)
+    {
+        const float yy = y ((float) l);
+        g.setColour (kGrid.brighter (0.25f));
+        g.fillRect (r.getX(), yy - 0.5f, r.getWidth(), 1.0f);
+        g.setColour (kScreenDim);
+        g.drawText (juce::String (l), juce::Rectangle<float> (axis.getX(), yy - 6.0f, axis.getWidth() - 4.0f, 12.0f), juce::Justification::centredRight);
+    }
+    g.setColour (kScreenDim);
+    g.setFont (Theme::labelFont (9.0f));
+    g.drawText ("-60 s", times.withWidth (40.0f), juce::Justification::centredLeft);
+    g.drawText ("-30 s", times.withSizeKeepingCentre (40.0f, times.getHeight()), juce::Justification::centred);
+    g.drawText ("NOW", times.withTrimmedLeft (times.getWidth() - 40.0f), juce::Justification::centredRight);
+
+    // Gain reduction hanging from the top (0 .. 12 dB over the top 35%).
+    const float grH = r.getHeight() * 0.35f;
+    g.setColour (kHeld.withAlpha (0.55f));
+    for (int age = 0; age < stored; ++age)
+    {
+        const auto& pt = points[(size_t) ((head - age + kPoints) % kPoints)];
+        if (pt.gr < -0.05f)
+        {
+            const float h = juce::jlimit (0.0f, 1.0f, -pt.gr / grRange) * grH;
+            g.fillRect (x (age) - r.getWidth() / (float) kPoints, r.getY(), r.getWidth() / (float) kPoints + 0.6f, h);
+        }
+    }
+
+    // Target.
+    const float target = proc.targetLufs();
+    g.setColour (kTarget);
+    const float dashes[] { 4.0f, 3.0f };
+    g.drawDashedLine (juce::Line<float> (r.getX(), y (target), r.getRight(), y (target)), dashes, 2, 1.2f);
+    g.setFont (Theme::labelFont (9.0f));
+    g.drawText ("TARGET " + juce::String (target, 1), juce::Rectangle<float> (r.getX() + 4.0f, y (target) - 13.0f, 120.0f, 12.0f), juce::Justification::centredLeft);
+
+    // Lines: short-term (white), integrated (river blue).
+    auto line = [&] (float Point::* field, juce::Colour c, float width)
+    {
+        juce::Path p;
+        bool open = false;
+        for (int age = stored - 1; age >= 0; --age)
+        {
+            const float v = points[(size_t) ((head - age + kPoints) % kPoints)].*field;
+            if (v <= -100.0f) { open = false; continue; }
+            if (! open) { p.startNewSubPath (x (age), y (v)); open = true; }
+            else          p.lineTo (x (age), y (v));
+        }
+        g.setColour (c);
+        g.strokePath (p, juce::PathStrokeType (width, juce::PathStrokeType::curved));
+    };
+    line (&Point::shortTerm, kScreenText.withAlpha (0.9f), 1.3f);
+    line (&Point::integrated, kWater, 2.0f);
+
+    // Legend.
+    auto legend = r.withHeight (14.0f).withTrimmedLeft (r.getWidth() - 236.0f).translated (0.0f, r.getHeight() * 0.35f + 4.0f);
+    g.setFont (Theme::labelFont (9.0f));
+    auto key = [&] (juce::Colour c, const juce::String& name)
+    {
+        auto k = legend.removeFromLeft (78.0f);
+        g.setColour (c);
+        g.fillRect (k.removeFromLeft (12.0f).withSizeKeepingCentre (12.0f, 3.0f));
+        g.setColour (kScreenDim);
+        g.drawText (name, k.withTrimmedLeft (4.0f), juce::Justification::centredLeft);
+    };
+    key (kScreenText, "SHORT-TERM");
+    key (kWater, "INTEGRATED");
+    key (kHeld, "LEVEE GR");
+
+    if (stored == 0)
+    {
+        g.setColour (kScreenDim);
+        g.setFont (Theme::labelFont (11.0f));
+        g.drawText ("Play the song: the last minute of loudness appears here.", r, juce::Justification::centred);
+    }
+}
+
 } // namespace lv::ui

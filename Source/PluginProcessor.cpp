@@ -39,6 +39,7 @@ LeveeProcessor::LeveeProcessor()
     bind (P::release,      [] (E& e, float v) { e.releaseMs = v; });
     bind (P::autoRelease,  [] (E& e, float v) { e.autoRelease = on (v); });
     bind (P::link,         [] (E& e, float v) { e.link = pct (v); });
+    bind (P::releaseLink,  [] (E& e, float v) { e.releaseLink = pct (v); });
     bind (P::target,       [] (E&, float) {});   // read by Fill and the display, not by the engine
     bind (P::targetCustom, [] (E&, float) {});
     bind (P::dcFilter,     [] (E& e, float v) { e.dcFilter = on (v); });

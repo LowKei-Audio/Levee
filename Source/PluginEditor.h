@@ -4,11 +4,13 @@
 // The whole UI is laid out on a fixed 1280 x 820 canvas and scaled to the window
 // (fixed aspect, resizable 50%..200%), so it looks identical at every size and DPI.
 // Two layouts share the same components:
-//   Easy - Target and FILL, the loudness gauge, the River, MATCH / OVERFLOW,
-//          Push, Ceiling, Style, Spillway, True Peak, and Downstream.
+//   Easy - Target and FILL, the loudness gauge with the Delivery badge (its card
+//          pops up on a click), the River, MATCH / OVERFLOW, Push, Ceiling, Style,
+//          Spillway, True Peak, and Downstream.
 //   Pro  - everything in Easy plus Spillway Shape and Quality, Timing (Attack,
-//          Release, Auto, Link), Output (DC filter, dither, noise shaping, Lock
-//          Output), the custom target, meter bars and LRA / PLR.
+//          Release, Auto, Transient and Release Link), Output (DC filter, dither,
+//          noise shaping, Lock Output), the custom target, LRA / PLR, and a tabbed
+//          panel: METERS (bars), HISTORY (the last minute) and DELIVERY (the card).
 //
 // The theme follows the OS light/dark setting live. A 60 Hz timer samples the
 // engine telemetry and repaints only the animated views. In the standalone app
@@ -47,8 +49,8 @@ public:
     void setProMode (bool pro);
     void setDarkTheme (bool dark);
     juce::Component& getCanvas() noexcept { return canvas; }
-    /** Tests: advance the telemetry and views by one frame. */
-    void tickForTests() { timerCallback(); }
+    /** Tests: advance the telemetry and views by one frame (of `dtSeconds`, or real time if 0). */
+    void tickForTests (float dtSeconds = 0.0f) { forcedDt = dtSeconds; timerCallback(); forcedDt = 0.0f; }
 
 private:
     void timerCallback() override;
@@ -58,6 +60,8 @@ private:
     void layoutEasy();
     void layoutPro();
     void updateContextVisibility();
+    void showMeterTab (int tab);
+    void showDeliveryPopup();
 
     /** Canvas: hosts every control and paints the panel plates. */
     struct Canvas : public juce::Component
@@ -98,11 +102,25 @@ private:
     lv::ui::MeterBars meters;
     lv::ui::MonitorStrip monitor;
     LockOutputToggle lockOutput;
+    lv::ui::DeliveryBadge delivery;
+    lv::ui::DeliveryCard deliveryCard;                 // Pro: the DELIVERY tab
+    lv::ui::LoudnessHistory history;                   // Pro: the HISTORY tab
+    std::array<juce::TextButton, 3> meterTabs;
+    int meterTab = 0;                                  // 0 meters, 1 history, 2 delivery (a view choice)
+    int frame = 0;
+    float forcedDt = 0.0f;                             // tests: a fixed frame time
     std::unique_ptr<lv::ui::AuditionStrip> audition;   // standalone only
 
     std::map<juce::String, std::unique_ptr<lv::ui::Knob>> knobs;
     std::vector<std::unique_ptr<juce::Component>> others;   // toggles, selectors
     lv::ui::Selector *quality = nullptr, *dither = nullptr;
+public:
+    /** Tests: the tabbed Pro panel and the Delivery badge. */
+    int getMeterTab() const noexcept { return meterTab; }
+    void selectMeterTab (int tab) { showMeterTab (tab); }
+    lv::ui::DeliveryBadge& getDeliveryBadge() noexcept { return delivery; }
+    lv::ui::LoudnessHistory& getHistory() noexcept { return history; }
+private:
     lv::ui::LedToggle *truePeak = nullptr, *autoRelease = nullptr, *dcFilter = nullptr, *noiseShaping = nullptr;
 
     juce::TooltipWindow tooltips { this, 600 };

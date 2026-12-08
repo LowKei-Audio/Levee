@@ -63,15 +63,32 @@ LeveeEditor::LeveeEditor (LeveeProcessor& p)
       downstream (p, telemetry),
       meters (telemetry),
       monitor (p, ctx),
-      lockOutput (p)
+      lockOutput (p),
+      delivery (p, telemetry),
+      deliveryCard (p, telemetry),
+      history (p)
 {
     setLookAndFeel (&lnf);
     lastTick = juce::Time::getMillisecondCounterHiRes() * 0.001;
 
     addAndMakeVisible (canvas);
     for (juce::Component* c : std::initializer_list<juce::Component*> { &header, &river, &targets, &styles, &fill, &gauge,
-                                                                         &downstream, &meters, &monitor, &lockOutput })
+                                                                         &downstream, &meters, &monitor, &lockOutput,
+                                                                         &delivery, &deliveryCard, &history })
         canvas.addChildComponent (c);
+
+    // Pro: METERS / HISTORY / DELIVERY share one panel.
+    const char* tabNames[] { "METERS", "HISTORY", "DELIVERY" };
+    for (int i = 0; i < 3; ++i)
+    {
+        auto& b = meterTabs[(size_t) i];
+        b.setButtonText (tabNames[i]);
+        b.setClickingTogglesState (false);
+        b.onClick = [this, i] { showMeterTab (i); };
+        canvas.addChildComponent (b);
+    }
+    // The badge: Pro switches to the DELIVERY tab, Easy pops the card up.
+    delivery.onClick = [this] { if (proMode) showMeterTab (2); else showDeliveryPopup(); };
 
     // A target sets its recommended ceiling too (one click, two gestures).
     for (int i = 0; i < lv::kNumTargets; ++i) targets.setButtonText (i, targetLabel (i));
@@ -84,7 +101,8 @@ LeveeEditor::LeveeEditor (LeveeProcessor& p)
     knob (P::clipShape, "Shape");
     knob (P::attack, "Attack");
     knob (P::release, "Release");
-    knob (P::link, "Link");
+    knob (P::link, "Transients");
+    knob (P::releaseLink, "Release");
     knob (P::targetCustom, "Custom");
 
     // --- Toggles and selectors ---
@@ -126,6 +144,12 @@ LeveeEditor::LeveeEditor (LeveeProcessor& p)
             g.setFont (Theme::labelFont (11.0f));
             g.drawText ("QUALITY", quality->getBounds().translated (-60, 0).withWidth (56), juce::Justification::centredLeft);
             g.drawText ("DITHER", dither->getBounds().translated (-60, 0).withWidth (56), juce::Justification::centredLeft);
+            // Timing: the two halves of the stereo link.
+            const auto t = knobs[P::link]->getBounds().getUnion (knobs[P::releaseLink]->getBounds());
+            g.setFont (Theme::labelFont (10.0f));
+            g.drawText ("STEREO LINK", t.withY (t.getY() - 16).withHeight (14), juce::Justification::centred);
+            g.fillRect (juce::Rectangle<int> (t.getX() + 6, t.getY() - 9, 30, 1));
+            g.fillRect (juce::Rectangle<int> (t.getRight() - 36, t.getY() - 9, 30, 1));
         }
     };
 
@@ -267,7 +291,8 @@ void LeveeEditor::layoutEasy()
 
     auto l = panel (10, 410, 316, 358, "Loudness", p.cyan);
     gauge.setDetailed (false);
-    place (gauge, l.reduced (10, 0).withTrimmedTop (32).withTrimmedBottom (10));
+    place (gauge, l.reduced (10, 0).withTrimmedTop (32).withTrimmedBottom (52));
+    place (delivery, { l.getX() + 10, l.getBottom() - 46, l.getWidth() - 20, 36 });
 
     // Centre: the River, and the listening tools.
     auto r = panel (334, 72, 612, 560, "River", p.teal);
@@ -278,7 +303,7 @@ void LeveeEditor::layoutEasy()
     // Right: the levee, and what streaming services will do.
     auto v = panel (954, 72, 316, 410, "Levee", p.teal);
     placeKnobRow ({ P::push, P::ceiling }, { v.getX() + 12, v.getY() + 34, v.getWidth() - 24, 128 });
-    styles.setColumns (3);
+    styles.setColumns (4);
     styles.setShowBlurb (true);
     place (styles, { v.getX() + 10, v.getY() + 170, v.getWidth() - 20, 112 });
     place (*knobs[P::spillway], { v.getX() + 18, v.getY() + 292, 120, 108 });
@@ -293,29 +318,36 @@ void LeveeEditor::layoutPro()
     const auto& p = pal();
 
     // Column A: target, Fill, loudness in detail.
-    auto t = panel (8, 72, 300, 380, "Target", p.cyan);
+    auto t = panel (8, 72, 300, 366, "Target", p.cyan);
     targets.setColumns (2);
     targets.setShowBlurb (false);
     place (targets, { t.getX() + 10, t.getY() + 32, t.getWidth() - 20, 148 });
-    place (*knobs[P::targetCustom], { t.getX() + 10, t.getY() + 184, 96, 84 });
-    place (fill, { t.getX() + 12, t.getY() + 276, t.getWidth() - 24, 96 });
+    place (*knobs[P::targetCustom], { t.getX() + 10, t.getY() + 182, 96, 80 });
+    place (fill, { t.getX() + 12, t.getY() + 266, t.getWidth() - 24, 94 });
 
-    auto l = panel (8, 460, 300, 308, "Loudness", p.cyan);
+    auto l = panel (8, 446, 300, 322, "Loudness", p.cyan);
     gauge.setDetailed (true);
-    place (gauge, l.reduced (10, 0).withTrimmedTop (32).withTrimmedBottom (10));
+    place (gauge, l.reduced (10, 0).withTrimmedTop (32).withTrimmedBottom (52));
+    place (delivery, { l.getX() + 10, l.getBottom() - 46, l.getWidth() - 20, 36 });
 
-    // Column B: the River, meters, listening.
-    auto r = panel (316, 72, 476, 420, "River", p.teal);
+    // Column B: the River; METERS / HISTORY / DELIVERY; listening.
+    auto r = panel (316, 72, 476, 380, "River", p.teal);
     place (river, r.reduced (10, 0).withTrimmedTop (32).withTrimmedBottom (10));
-    auto mt = panel (316, 500, 476, 150, "Meters", p.teal);
-    place (meters, mt.reduced (10, 0).withTrimmedTop (32).withTrimmedBottom (10));
+    auto mt = panel (316, 460, 476, 190, "", p.teal);
+    for (int i = 0; i < 3; ++i)
+        place (meterTabs[(size_t) i], { mt.getX() + 10 + i * 100, mt.getY() + 6, 96, 22 });
+    const auto content = mt.reduced (10, 0).withTrimmedTop (34).withTrimmedBottom (10);
+    place (meters, content);
+    place (history, content);
+    place (deliveryCard, content);
+    showMeterTab (meterTab);
     auto m = panel (316, 658, 476, 110, "Listen", p.fire);
     place (monitor, m.reduced (10, 0).withTrimmedTop (32).withTrimmedBottom (4));
 
     // Column C: the levee, the Spillway, the output stage.
     auto v = panel (800, 72, 232, 310, "Levee", p.teal);
     placeKnobRow ({ P::push, P::ceiling }, { v.getX() + 8, v.getY() + 32, v.getWidth() - 16, 112 });
-    styles.setColumns (2);
+    styles.setColumns (3);
     styles.setShowBlurb (false);
     place (styles, { v.getX() + 10, v.getY() + 150, v.getWidth() - 20, 114 });
     place (*truePeak, { v.getX() + 14, v.getY() + 272, v.getWidth() - 28, 26 });
@@ -331,12 +363,12 @@ void LeveeEditor::layoutPro()
     place (lockOutput, { o.getX() + 14, o.getY() + 140, o.getWidth() - 28, 26 });
 
     // Column D: timing and Downstream.
-    auto tm = panel (1040, 72, 232, 250, "Timing", p.teal);
+    auto tm = panel (1040, 72, 232, 290, "Timing", p.teal);
     placeKnobRow ({ P::attack, P::release }, { tm.getX() + 8, tm.getY() + 32, tm.getWidth() - 16, 96 });
     place (*autoRelease, { tm.getX() + 14, tm.getY() + 134, tm.getWidth() - 28, 26 });
-    place (*knobs[P::link], { tm.getX() + 68, tm.getY() + 164, 96, 80 });
+    placeKnobRow ({ P::link, P::releaseLink }, { tm.getX() + 8, tm.getY() + 190, tm.getWidth() - 16, 92 });
 
-    auto d = panel (1040, 330, 232, 438, "Downstream", p.violet);
+    auto d = panel (1040, 370, 232, 398, "Downstream", p.violet);
     place (downstream, d.reduced (10, 0).withTrimmedTop (32).withTrimmedBottom (6));
 
 }
@@ -351,6 +383,32 @@ void LeveeEditor::updateContextVisibility()
     const int target = juce::roundToInt (ctx.param (P::target)->convertFrom0to1 (ctx.param (P::target)->getValue()));
     dim (knobs[P::targetCustom].get(), target == (int) lv::Target::Custom);
     dim (noiseShaping, ctx.param (P::dither)->getValue() > 0.0f);
+    // Release Link only acts when the transients are not fully linked.
+    dim (knobs[P::releaseLink].get(), ctx.param (P::link)->getValue() < 0.9995f);
+}
+
+void LeveeEditor::showMeterTab (int tab)
+{
+    meterTab = juce::jlimit (0, 2, tab);
+    const auto& p = pal();
+    for (int i = 0; i < 3; ++i)
+    {
+        auto& b = meterTabs[(size_t) i];
+        b.setToggleState (i == meterTab, juce::dontSendNotification);
+        b.setColour (juce::TextButton::buttonOnColourId, p.teal);
+    }
+    if (! proMode) return;
+    meters.setVisible (meterTab == 0);
+    history.setVisible (meterTab == 1);
+    deliveryCard.setVisible (meterTab == 2);
+    if (meterTab == 2) deliveryCard.refresh();
+}
+
+void LeveeEditor::showDeliveryPopup()
+{
+    auto card = std::make_unique<DeliveryCard> (proc, telemetry, true);
+    card->setSize (440, 64 * card->report().count + 12);
+    juce::CallOutBox::launchAsynchronously (std::move (card), delivery.getBounds(), &canvas);
 }
 
 bool LeveeEditor::isInterestedInFileDrag (const juce::StringArray& files)
@@ -371,7 +429,7 @@ void LeveeEditor::filesDropped (const juce::StringArray& files, int, int)
 void LeveeEditor::timerCallback()
 {
     const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
-    const float dt = (float) juce::jlimit (0.0, 0.1, now - lastTick);
+    const float dt = forcedDt > 0.0f ? forcedDt : (float) juce::jlimit (0.0, 0.1, now - lastTick);
     lastTick = now;
     telemetry.update (proc.getVisualState(), dt > 0.0f ? dt : 1.0f / 60.0f);
 
@@ -380,6 +438,12 @@ void LeveeEditor::timerCallback()
     knobs[P::spillway]->setGlow (juce::jlimit (0.0f, 1.0f, -telemetry.spillDb / 4.0f));
 
     updateContextVisibility();
+    history.accumulate (telemetry, dt > 0.0f ? dt : 1.0f / 60.0f);
+    if (++frame % 6 == 0)   // 10 per second is plenty for the Delivery Check
+    {
+        delivery.refresh();
+        if (deliveryCard.isVisible()) deliveryCard.refresh();
+    }
     header.refresh();
     fill.refresh();
     downstream.refresh();
@@ -387,4 +451,5 @@ void LeveeEditor::timerCallback()
     if (audition != nullptr && audition->isVisible()) audition->refresh();
     for (juce::Component* c : std::initializer_list<juce::Component*> { &river, &gauge, &meters })
         if (c->isVisible()) c->repaint();
+    if (history.isVisible() && frame % 3 == 0) history.repaint();
 }

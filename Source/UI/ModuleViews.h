@@ -13,9 +13,14 @@
 //                    (or up), and PREVIEW to hear it.
 //   MeterBars      - IN, OUT (with true peak), Levee and Spillway gain reduction.
 //   MonitorStrip   - MATCH, OVERFLOW, RESET meters and BYPASS.
+//   DeliveryBadge  - (1.1) one line: is the master ready for its target? Click: the card.
+//   DeliveryCard   - (1.1) the Delivery Check per item: verdict, reading, what to do.
+//   LoudnessHistory- (1.1) the last minute: short-term and integrated loudness against the
+//                    target, and the levee's gain reduction hanging from the top.
 
 #include "Controls.h"
 #include "Telemetry.h"
+#include "DSP/Delivery.h"
 
 class LeveeProcessor;
 
@@ -119,4 +124,62 @@ private:
     SwitchButton bypassButton;
     juce::Rectangle<float> info;
 };
+/** The Delivery Check for the current target and readings (message thread). */
+lv::DeliveryReport currentDelivery (LeveeProcessor& p, const Telemetry& t);
+/** Colour of a verdict on the dark displays. */
+juce::Colour verdictColour (lv::Verdict v);
+
+class DeliveryBadge : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    DeliveryBadge (LeveeProcessor& p, const Telemetry& t) : proc (p), tm (t) { setRepaintsOnMouseActivity (true); }
+    void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent&) override { if (onClick) onClick(); }
+    void refresh();
+    /** One line for the badge (also used by tests). */
+    static juce::String describe (const lv::DeliveryReport& r, LeveeProcessor& p);
+    std::function<void()> onClick;
+
+private:
+    LeveeProcessor& proc;
+    const Telemetry& tm;
+    lv::Verdict verdict = lv::Verdict::Waiting;
+    juce::String text;
+};
+
+class DeliveryCard : public juce::Component, private juce::Timer
+{
+public:
+    /** `live`: refreshes itself (the Easy view's pop-up); otherwise the owner calls refresh(). */
+    DeliveryCard (LeveeProcessor& p, const Telemetry& t, bool live = false);
+    void paint (juce::Graphics&) override;
+    void refresh();
+    const lv::DeliveryReport& report() const noexcept { return rep; }
+
+private:
+    void timerCallback() override { refresh(); }
+    LeveeProcessor& proc;
+    const Telemetry& tm;
+    lv::DeliveryReport rep;
+};
+
+class LoudnessHistory : public juce::Component
+{
+public:
+    static constexpr int kPoints = 600;   // 60 s at 10 per second
+    explicit LoudnessHistory (LeveeProcessor& p) : proc (p) {}
+    /** Called every frame: keeps the deepest gain reduction, and stores a point every 0.1 s. */
+    void accumulate (const Telemetry& t, float dtSeconds);
+    void paint (juce::Graphics&) override;
+    int pointsStored() const noexcept { return stored; }
+
+private:
+    struct Point { float shortTerm = -150.0f, integrated = -150.0f, gr = 0.0f; };
+    LeveeProcessor& proc;
+    std::array<Point, kPoints> points {};
+    int head = 0, stored = 0;
+    float clock = 0.0f, grHeld = 0.0f;
+    uint32_t lastResets = 0;
+};
+
 } // namespace lv::ui

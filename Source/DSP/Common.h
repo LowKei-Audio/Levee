@@ -27,28 +27,33 @@ inline double onePoleCoeff (double ms, double sampleRate) noexcept
     return std::exp (-1.0 / (0.001 * ms * sampleRate));
 }
 
-/** Exponential smoother: a parameter glides to its target (no zipper noise, no steps).
+/** Two-pole (critically damped) smoother: a parameter glides to its target with no step and
+    no corner. A one-pole glide starts at full speed, so an automation step still put a corner
+    (a kink in the slope) into the gain; two cascaded one-poles start at zero speed, speed up,
+    then settle (an S-curve), which is what the LowKei Audio family uses for every continuous
+    control since Starfire 1.1. `ms` is the overall glide time (each stage takes half).
     The state is double: in float, the step (distance x (1 - coeff)) falls below one float
-    step about 1e-5 short of the target and the value would stall there forever. In double it
-    gets within the snap distance and lands exactly on the target (bit-exact bypass, unity). */
+    step about 1e-5 short of the target and the value would stall there forever. In double both
+    stages get within the snap distance and land exactly on the target (bit-exact bypass, unity). */
 class Smoother
 {
 public:
-    void prepare (double sampleRate, double ms) noexcept { coeff = onePoleCoeff (ms, sampleRate); }
-    void reset (float v) noexcept { value = target = v; }
+    void prepare (double sampleRate, double ms) noexcept { coeff = onePoleCoeff (0.5 * ms, sampleRate); }
+    void reset (float v) noexcept { value = mid = target = v; }
     void setTarget (float t) noexcept { target = t; }
     float next() noexcept
     {
-        value = target + (value - target) * coeff;
-        if (std::abs (value - target) < 1.0e-9) value = target;
+        mid = target + (mid - target) * coeff;
+        value = mid + (value - mid) * coeff;
+        if (std::abs (mid - target) < 1.0e-9 && std::abs (value - target) < 1.0e-9) value = mid = target;
         return (float) value;
     }
     float current() const noexcept { return (float) value; }
     float getTarget() const noexcept { return (float) target; }
-    bool settled() const noexcept { return ! (value < target || value > target); }
+    bool settled() const noexcept { return ! (value < target || value > target) && ! (mid < target || mid > target); }
 
 private:
-    double value = 0.0, target = 0.0, coeff = 0.0;
+    double value = 0.0, mid = 0.0, target = 0.0, coeff = 0.0;
 };
 
 /** Integer delay line with a fixed maximum (power-of-two ring). */

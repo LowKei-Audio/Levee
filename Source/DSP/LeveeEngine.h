@@ -17,6 +17,19 @@
 // The window used by the limiter can be shorter (Attack, Style); its gain is then
 // delayed by the difference, so everything stays aligned.
 //
+// Window and release changes (1.1): the levee is a LeveePair (both channels at one window
+// and one release law). When Attack, Style, Release or Auto Release asks for something
+// else, the second pair is set to it, brought up to date by replaying the last
+// maxWindow + 8 required gains (kept in a short history), and the engine crossfades to it
+// over 15 ms (raised cosine). Each pair's gain is safe for the samples it is aligned to,
+// so the blend is safe too; nothing runs backwards and no release bends mid-recovery.
+//
+// Stereo link (1.1) has two halves. Transient Link (the `link` parameter, as in 1.0) mixes
+// the other channel's peaks into each detector: the attack. Release Link lets a channel
+// that was not limited follow the other one's recovery (its release envelope, followed
+// down over 10 ms), so the image stays put while the levee lets go. It only ever lowers a
+// gain, so the ceiling guarantee is untouched; with full Transient Link it changes nothing.
+//
 // Threading: process() is real-time safe (no allocation, no locks). prepare() and
 // reset() allocate or clear and must not run concurrently with process().
 
@@ -73,6 +86,32 @@ public:
     const Stats& stats() const noexcept { return statistics; }
 
 private:
+    /** How a levee recovers (Release, Auto Release and the style's release shape). */
+    struct ReleaseLaw
+    {
+        bool autoMode = true;
+        float releaseMs = 150.0f, fastScale = 0.25f, slowScale = 2.5f, slowAttackMs = 250.0f;
+        bool operator== (const ReleaseLaw&) const = default;
+    };
+
+    /** One stereo levee at one lookahead window and release law (see the header comment). */
+    struct LeveePair
+    {
+        std::array<LimiterChannel, 2> lim;
+        std::array<DelayLine, 2> gainDelay;          // (maxWindow - window): constant latency
+        std::array<float, 2> linkDb { 0.0f, 0.0f };   // Release Link: the other channel's release
+        int window = 2;
+        ReleaseLaw law;
+
+        void prepare (double sampleRate, int maxWindow);
+        /** Starts at a window and law with empty history (only the replay or a reset follows). */
+        void start (int newWindow, const ReleaseLaw& newLaw);
+        /** Required gains in, the aligned gains out (one sample, both channels). */
+        void process (const float req[2], float releaseLink, float linkAttack, int maxWindow, float g[2]) noexcept;
+    };
+
+    /** Starts the other pair at the wanted window and law and crossfades to it. */
+    void startChange() noexcept;
     void applyParams() noexcept;
     void doMeterReset() noexcept;
     void publish (float inPk, float pushedPk, float outPk, float outTp, float grDb, float clipDb) noexcept;
@@ -83,8 +122,6 @@ private:
         Spillway spill;
         TruePeakDetector detector;
         DelayLine samplePeakDelay;    // |x| aligned with the true-peak detector
-        LimiterChannel limiter;
-        DelayLine gainDelay;          // (maxWindow - window)
         DelayLine signalDelay;        // detector delay + maxWindow
         PrecisePeakDetector guardDetector;
         DelayLine guardSamplePeakDelay;
@@ -100,9 +137,27 @@ private:
     int maxWindow = 240, guardWindow = 36, latency = 0, channelCount = 2;
     EngineParams params;
     std::array<Channel, kChannels> ch;
-    DelayLine ceilingToGuard, ceilingToOutput;   // the ceiling each stage's samples were detected with
 
-    Smoother pushGain, ceilingDbSm, spillAmount, clipShapeSm, kneeSm, dcMix, bypassMix, overflowMix, monitorGain;
+    // The levee: two pairs, one active; the other takes over on a window change (crossfade).
+    std::array<LeveePair, 2> pairs;
+    int activePair = 0, wantedWindow = 2;
+    ReleaseLaw wantedLaw;
+    int fadePos = -1, fadeLength = 720;              // -1: no crossfade running
+    std::array<std::vector<float>, 2> reqHistory;    // recent required gains (replayed on a change)
+    int historyMask = 0, historyPos = 0, replayLength = 248;
+    float linkAttack = 0.0f;
+    // The ceiling (dB) of the last few ms, so each stage judges a sample against the ceiling
+    // of that sample's own moment: the detector (TruePeakDetector::kDelay behind the input),
+    // the Crest guard's detector and the safety clamp. (1.0 read the detector's and the
+    // guard's ceilings a detector delay early, so a rising ceiling let the stages allow a
+    // level the clamp then cut: an audible corner when switching to a louder target.)
+    std::vector<float> ceilingHistory, ceilingGainHistory;   // dB, and the same as a gain
+    int ceilingMask = 0, ceilingPos = 0;
+    float ceilingAt (int samplesAgo) const noexcept     { return ceilingHistory[(size_t) ((ceilingPos - 1 - samplesAgo) & ceilingMask)]; }
+    float ceilingGainAt (int samplesAgo) const noexcept { return ceilingGainHistory[(size_t) ((ceilingPos - 1 - samplesAgo) & ceilingMask)]; }
+
+    Smoother pushGain, ceilingDbSm, spillAmount, clipShapeSm, kneeSm, dcMix, bypassMix, overflowMix, monitorGain,
+             transientLinkSm, releaseLinkSm;
     Random rng;
 
     LoudnessMeter inMeter, outMeter;

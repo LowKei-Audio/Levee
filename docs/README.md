@@ -6,9 +6,22 @@ Levee runs as VST3 and CLAP in any Windows DAW (Serato Studio, FL Studio, Ableto
 
 ---
 
+## What is new in 1.1
+
+- **Delivery Check:** one badge under the loudness gauge tells you whether the master is ready for its target, and a card lists what to fix: loudness, true peak, dynamics and streaming turn-down.
+- **Loudness History** (Pro): the last minute of loudness and gain reduction, against your target.
+- **Two new styles:** **Smooth** for vocals and acoustic pop, **Edge** for the sharpest transients.
+- **Split stereo link** (Pro): **Transients** and **Release** are linked separately, for a wide master with a steady image.
+- **No clicks anywhere:** changing Attack, Style, Release or presets while the music plays is now seamless, and every knob glides.
+- **Fixes:** switching to or from the Glue style while Levee was working dropped the sound out (for up to about 2 seconds); raising the ceiling while playing (for example clicking from Streaming to Club) could square off a few peaks; changing Spillway twice in quick succession could click.
+
+Your 1.0 sessions and presets open exactly as you saved them.
+
+---
+
 ## Installing
 
-1. Run `Levee-1.0.0-Windows-Setup.exe`.
+1. Run `Levee-1.1.0-Windows-Setup.exe` (it updates an installed 1.0 in place).
 2. Pick **VST3 and CLAP plug-ins and standalone app** (the default) or **Plug-ins only**.
 3. Rescan plug-ins in your DAW. Levee is listed under the vendor **LowKei Audio**.
 
@@ -41,9 +54,9 @@ Want a different flavour? Pick a preset first (presets never move Push), then pr
 
 ## The two views
 
-**EASY** shows what you need to finish a master: Target and Fill, the loudness gauge, the River, Push, Ceiling, Style, Spillway, True Peak, the listening tools and Downstream.
+**EASY** shows what you need to finish a master: Target and Fill, the loudness gauge with the **Delivery** badge, the River, Push, Ceiling, Style, Spillway, True Peak, the listening tools and Downstream.
 
-**PRO** adds the Spillway Shape and Quality, Timing (Attack, Release, Auto Release, Link), Output (DC Filter, Dither, Noise Shaping, Lock Output), a custom target, meter bars, and loudness range (LRA) and PLR. Switch with **EASY / PRO** in the header; your choice is saved with the session.
+**PRO** adds the Spillway Shape and Quality, Timing (Attack, Release, Auto Release, Stereo Link), Output (DC Filter, Dither, Noise Shaping, Lock Output), a custom target, loudness range (LRA) and PLR, and a panel with three tabs under the River: **METERS** (level and gain-reduction bars), **HISTORY** (the last minute) and **DELIVERY** (the full Delivery Check). Switch with **EASY / PRO** in the header; your choice is saved with the session.
 
 ---
 
@@ -83,6 +96,8 @@ The big display shows the last eight seconds, flowing right to left.
 | **Loud** | EDM, club, maximum level | Fast and dense. Pair it with Spillway. |
 | **Glue** | Mix bus, drum bus | A soft knee under the levee: denser and glued |
 | **Safe** | Acoustic, classical, podcasts | Long and gentle: the least distortion |
+| **Smooth** (1.1) | Vocals, acoustic pop, R&B | A light knee and an easy recovery: smooth without sounding squashed |
+| **Edge** (1.1) | Drums, trap, anything that should snap | The shortest attack: transients stay sharp and forward, recovery is quick |
 
 ### Spillway
 
@@ -101,7 +116,10 @@ The Spillway is a soft clipper that sits in front of the levee. It shaves off th
 | **Attack** | How far ahead Levee looks to catch a peak (0.5 to 5 ms). Longer is smoother; shorter keeps more punch. |
 | **Release** | How quickly the levee lets go after a peak (10 to 2000 ms) |
 | **Auto Release** | Lets go quickly after single hits and slowly on dense passages, so busy mixes do not pump |
-| **Link** | How much the two sides share their limiting. 100% keeps the stereo image steady. |
+| **Stereo Link: Transients** | How much a peak on one side also pulls the other side down. 100% (the default) keeps the image rock steady. Lower it for a wider, louder master: a snare on the left no longer ducks the right. |
+| **Stereo Link: Release** | How much the two sides recover together after a peak. At 100% the side that was not hit follows the other one's recovery (smoothly, over about 10 ms), so the image does not wander while the levee lets go. It only matters when Transients is below 100% (the knob dims otherwise). |
+
+A wide, steady setting to try: **Transients 40%**, **Release 100%** (the **Wide Live Mix** preset).
 
 ### Output (Pro)
 
@@ -141,6 +159,37 @@ These change only what **you** hear. They are never saved, and Levee switches th
 
 ---
 
+## Delivery Check
+
+The badge under the loudness gauge answers one question: **is this master ready for where it is going?** It reads the meters Levee already has against your Target and shows:
+
+| Badge | Meaning |
+|---|---|
+| **LISTENING 4 / 10 s** | Play the song: loudness needs at least 10 seconds |
+| **READY FOR STREAM** (green) | Every check passes |
+| **CHECK: 1 NOTE** (amber) | Worth a look, not wrong (for example: louder than streaming needs) |
+| **FIX: 1 ISSUE** (red) | Something will fail delivery (for example: a true peak over the limit) |
+
+Click the badge for the card (in Pro it opens the **DELIVERY** tab). Each line has a reading and what to do about it:
+
+| Check | Passes when | Otherwise |
+|---|---|---|
+| **Loudness** | Integrated loudness is within 1 LU of the target (EBU R128: 0.5 LU) | More than 3 LU under the target fails: press **FILL**. Louder than a Streaming or Apple target is only a note: the services turn it down. |
+| **True peak** | The highest true peak is at or under the target's limit (−1 dBTP for streaming; with Custom, your Ceiling) | It tells you to turn **TRUE PEAK** on, or to lower the Ceiling |
+| **Dynamics** | PLR (peak to loudness ratio) is 8 LU or more (6 for the Loud and Club targets) | Under 4 LU fails as over-squashed: ease Push, or let Spillway take the peaks |
+| **Streaming** | No service turns it down more than a master right on your target would get | For Streaming and Apple targets, extra turn-down is a note: that loudness is thrown away. Hear it with **PREVIEW**. |
+| **Monitoring** | (Only shown when on) | MATCH, OVERFLOW or PREVIEW is still on: switch it off before a real-time bounce |
+
+The check restarts with the meters (RESET METERS, a new playback pass, or FILL). Play the whole song for the most honest answer.
+
+---
+
+## Loudness History (Pro)
+
+The **HISTORY** tab draws the last minute: short-term loudness (white), integrated loudness (blue) against your target (dashed), and the levee's gain reduction hanging from the top (red-orange). Use it to spot the part of the song where the levee works hardest, or where the loudness drops away from the target.
+
+---
+
 ## Loudness and Downstream
 
 The **Loudness** gauge measures your output the way the streaming services do (ITU-R BS.1770-4 / EBU R128): **integrated** loudness over the song, **short-term** (3 seconds), **momentary** (400 ms) and the highest **true peak**. Pro adds **LRA** (loudness range) and **PLR** (peak to loudness ratio). Click the gauge to reset it.
@@ -162,7 +211,7 @@ Press **PREVIEW** on a row to hear your song at the level that service would pla
 
 ## Presets
 
-Click the preset name for the full list, sorted by where the song is going (Streaming, EDM & Club) and by genre (Hip-Hop & Trap, R&B & Pop, Rock & Live, Lo-Fi & Chill), plus Mix Bus & Stems and Utility (Safety Brickwall, Broadcast, Podcast, CD 16-bit Master and more).
+Click the preset name for the full list, sorted by where the song is going (Streaming, EDM & Club) and by genre (Hip-Hop & Trap, R&B & Pop, Rock & Live, Lo-Fi & Chill), plus Mix Bus & Stems and Utility (Safety Brickwall, Broadcast, Podcast, CD 16-bit Master and more). New in 1.1: **Smooth Vocal Master**, **Edge Knock**, **Edge Club** and **Wide Live Mix**.
 
 - Presets **never move Push**, because the right level depends on your mix. Pick a preset, then press **FILL**.
 - **SAVE** stores your own presets in `Documents\Levee Presets`.
@@ -185,6 +234,8 @@ The standalone app has an audition player in the footer. Press **LOAD**, or drop
 ## Good to know
 
 - **Latency:** Levee looks ahead to catch peaks, so it delays the sound by about 8 ms. It reports this to your DAW, which compensates automatically. The latency never changes with the settings.
+- **Seamless changes:** Attack, Style, Release and Auto Release changes crossfade over 15 ms to the new setting while the music plays, and every knob glides, so automation and preset browsing never click.
+- **Automating Style:** 1.1 adds two styles to the list. A Style automation lane recorded with 1.0 may need its points checked (sessions themselves open exactly as saved).
 - **CPU:** about 6% of one CPU core at 48 kHz at the heaviest setting (Spillway at 8x), measured on a modest cloud processor; a modern desktop uses less.
 - **Sample rates:** 44.1 to 192 kHz.
 - **Mono:** works on mono tracks too.
