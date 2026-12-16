@@ -15,7 +15,7 @@
 // The test signal is the family tone (233 Hz with two harmonics) plus a soft kick twice a
 // second, played with Push at +6 dB so the levee is working (about 4 to 8 dB of gain
 // reduction on the kicks, depending on the preset). Presets never move Push, so every preset
-// is heard limiting. Diagnostics: LV_DUMP=<event name> writes that event to /tmp/lv_event.raw
+// is heard limiting. Diagnostics: LV_ONLY=<text> checks only matching presets; LV_DUMP=<event name> writes that event to /tmp/lv_event.raw
 // (left, right, control left, control right).
 
 #include "PluginProcessor.h"
@@ -180,9 +180,12 @@ int checkStatic (bool showAll)
     Tally knobs { "Knob jumps (every preset)" }, switches { "Switch flips (every preset)" },
           presetsT { "Preset changes" }, restarts { "Transport restarts over sound" };
 
+    // LV_ONLY=<text>: only presets whose name contains it (quick iteration).
+    const auto only = juce::SystemStats::getEnvironmentVariable ("LV_ONLY", {});
     for (int preset = 0; preset < n; ++preset)
     {
         const auto pname = probe.getProgramName (preset);
+        if (only.isNotEmpty() && ! pname.contains (only)) continue;
         Session c (preset);
         c.play (3 * sec);
         const auto cd = c.sharpness();

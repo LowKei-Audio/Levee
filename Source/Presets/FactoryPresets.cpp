@@ -15,6 +15,8 @@
 //   quality  0 2x, 1 4x, 2 8x
 //   target   0 Streaming, 1 Apple Music, 2 Loud, 3 Club, 4 Broadcast, 5 Podcast, 6 Custom
 //   dither   0 Off, 1 24-bit, 2 16-bit
+//   stereo_mode 0 L/R, 1 M/S   (1.2)
+// Riverbed (1.2) is off unless a preset sets it; riverbed_freq defaults to 110 Hz.
 
 #include "PresetManager.h"
 
@@ -128,6 +130,44 @@ const std::vector<FactoryPreset>& factoryPresets()
             { "clip_shape", 40 }, { "quality", 2 } } },
         { "Rock & Live", "Wide Live Mix", {
             { "style", 0 }, { "target", 0 }, { "ceiling", -1.0f }, { "release", 220 }, { "link", 40 } } },
+
+        // --- 1.2: Mid/Side and Riverbed -------------------------------------------------------------
+        { "Streaming", "M/S Wide Master", {
+            { "style", 0 }, { "target", 0 }, { "ceiling", -1.0f }, { "release", 180 }, { "stereo_mode", 1 },
+            { "link", 30 } } },
+        { "Streaming", "Spotify Loud Ready", {
+            { "style", 1 }, { "target", 2 }, { "ceiling", -1.0f }, { "release", 110 }, { "spillway", 30 },
+            { "clip_shape", 60 }, { "riverbed", 40 } } },
+        { "Hip-Hop & Trap", "808 Anchor", {
+            { "style", 1 }, { "target", 2 }, { "ceiling", -0.5f }, { "release", 140 }, { "spillway", 30 },
+            { "clip_shape", 65 }, { "riverbed", 70 }, { "riverbed_freq", 90 } } },
+        { "Hip-Hop & Trap", "Trap Sub Lock", {
+            { "style", 2 }, { "target", 3 }, { "ceiling", -0.3f }, { "release", 80 }, { "spillway", 50 },
+            { "clip_shape", 45 }, { "quality", 2 }, { "riverbed", 85 }, { "riverbed_freq", 70 } } },
+        { "EDM & Club", "Club Mono Low", {
+            { "style", 2 }, { "target", 3 }, { "ceiling", -0.3f }, { "release", 90 }, { "spillway", 55 },
+            { "quality", 2 }, { "stereo_mode", 1 }, { "link", 50 }, { "riverbed", 60 }, { "riverbed_freq", 120 } } },
+        { "EDM & Club", "Wide Supersaw", {
+            { "style", 1 }, { "target", 2 }, { "ceiling", -0.5f }, { "release", 120 }, { "spillway", 35 },
+            { "stereo_mode", 1 }, { "link", 20 }, { "release_link", 60 } } },
+        { "R&B & Pop", "Centre Vocal M/S", {
+            { "style", 5 }, { "target", 0 }, { "ceiling", -1.0f }, { "release", 220 }, { "stereo_mode", 1 },
+            { "link", 0 }, { "release_link", 80 } } },
+        { "R&B & Pop", "Pop Low-End Glue", {
+            { "style", 3 }, { "target", 2 }, { "ceiling", -0.5f }, { "release", 160 }, { "spillway", 20 },
+            { "clip_shape", 75 }, { "riverbed", 45 }, { "riverbed_freq", 130 } } },
+        { "Rock & Live", "Wide Guitars", {
+            { "style", 0 }, { "target", 2 }, { "ceiling", -0.5f }, { "release", 150 }, { "spillway", 35 },
+            { "stereo_mode", 1 }, { "link", 25 } } },
+        { "Lo-Fi & Chill", "Lo-Fi Warm Bottom", {
+            { "style", 3 }, { "target", 1 }, { "ceiling", -1.0f }, { "release", 400 }, { "spillway", 20 },
+            { "clip_shape", 100 }, { "riverbed", 50 }, { "riverbed_freq", 160 } } },
+        { "Mix Bus & Stems", "Bass Bus Anchor", {
+            { "style", 3 }, { "target", 6 }, { "target_custom", -16.0f }, { "ceiling", -2.0f }, { "release", 120 },
+            { "riverbed", 80 }, { "riverbed_freq", 100 } } },
+        { "Utility", "Mastering M/S Safe", {
+            { "style", 4 }, { "target", 0 }, { "ceiling", -1.0f }, { "attack", 3.0f }, { "release", 300 },
+            { "stereo_mode", 1 }, { "link", 60 } } },
     };
     return presets;
 }

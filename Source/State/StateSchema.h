@@ -7,8 +7,9 @@
 //     <Compare active="0"><Slot index="1"><PARAM .../></Slot></Compare>
 //   </Levee>
 //
-// The monitoring tools (Match, Overflow, Downstream preview) are never saved: a session
-// always opens hearing the real output.
+// The monitoring tools (Match, Overflow, Downstream preview, the REF switch) are never
+// saved: a session always opens hearing the real output. The reference track's file is
+// remembered with the session (so it is there to compare against) but never in a preset.
 //
 // Everything is keyed by stable strings (parameter IDs), so later versions can
 // add parameters without breaking old sessions. Readers are tolerant: unknown
@@ -18,8 +19,8 @@
 
 namespace lv::state
 {
-// 1: Levee 1.0.   2: Levee 1.1 (Release Link).
-inline constexpr int kCurrentVersion = 2;
+// 1: Levee 1.0.   2: Levee 1.1 (Release Link).   3: Levee 1.2 (Stereo, Riverbed, reference track).
+inline constexpr int kCurrentVersion = 3;
 
 inline const juce::Identifier kRootType     ("Levee");
 inline const juce::Identifier kStateVersion ("stateVersion");
@@ -27,6 +28,8 @@ inline const juce::Identifier kUiMode       ("uiMode");        // "easy" | "pro"
 inline const juce::Identifier kLockOutput   ("lockOutput");    // presets keep the destination settings: a session choice
 inline const juce::Identifier kPresetName   ("presetName");
 inline const juce::Identifier kFactoryIndex ("factoryIndex");
+inline const juce::Identifier kReference    ("reference");     // 1.2: the reference track's file (session only)
+inline const juce::Identifier kRefMatch     ("referenceMatch"); // 1.2: reference level match on/off (session only)
 
 inline const juce::Identifier kMidiMap      ("MidiMap");
 inline const juce::Identifier kMap          ("Map");

@@ -6,8 +6,11 @@
 // end (listen, analyse, Push set as one gesture, the result on target, Undo, too
 // short, cancel), targets setting their ceiling, state and preset round trips, every
 // factory preset (contained, never moves Push), Lock Output, seamless preset changes,
-// A/B compare, MIDI learn, the standalone audition player, and the editor: both
-// layouts, both themes, resize and real mouse gestures on the River.
+// A/B compare, MIDI learn, the standalone audition player, 1.2's Stereo / Riverbed
+// parameters and their upgrade path from 1.1, the Spotify Loud preview, the reference
+// track (load, level match, crossfade, never in a bounce, remembered with the
+// session), and the editor: both layouts, both themes, resize and real mouse
+// gestures on the River.
 //
 // Run: LeveePluginTests                    -> exits non-zero on any failure.
 //      LV_SNAPSHOT_DIR=/path LeveePluginTests -> also writes editor screenshots there.
@@ -160,7 +163,7 @@ void testParameters()
     auto p = prepared();
     const auto& params = p->getParameters();
     CHECK (p->getNumBindings() == params.size(), "every parameter is bound to the engine (%d of %d)", p->getNumBindings(), params.size());
-    CHECK (params.size() == 18, "18 parameters (%d)", params.size());
+    CHECK (params.size() == 21, "21 parameters: 18 from 1.1, Stereo, Riverbed, Riverbed Freq (%d)", params.size());
     CHECK (plain (*p, P::link) == 100.0f && plain (*p, P::releaseLink) == 100.0f, "a new instance: both stereo links at 100%%");
     CHECK (p->getState().getParameter (P::link)->getName (64) == "Transient Link", "Stereo Link is now named Transient Link (same ID)");
     auto* style = dynamic_cast<juce::AudioParameterChoice*> (p->getState().getParameter (P::style));
@@ -785,7 +788,7 @@ void testUpgradeFrom10()
 
     // New factory presets, appended (1.0 program numbers unchanged).
     auto& pm = c->getPresets();
-    CHECK (pm.numFactoryPresets() == 35, "35 programs: Init, 30 from 1.0, 4 new (%d)", pm.numFactoryPresets());
+    CHECK (pm.numFactoryPresets() == 47, "47 programs: Init, 30 from 1.0, 4 from 1.1, 12 from 1.2 (%d)", pm.numFactoryPresets());
     CHECK (pm.factoryName (30).endsWith ("Delivery 24-bit"), "1.0 presets keep their numbers (%s)", pm.factoryName (30).toRawUTF8());
     int smooth = -1, edge = -1;
     for (int i = 0; i < pm.numFactoryPresets(); ++i)
@@ -797,6 +800,212 @@ void testUpgradeFrom10()
     c->setCurrentProgram (edge);
     pumpMessages (20);
     CHECK (plain (*c, P::style) == 6.0f, "Edge Knock uses the Edge style");
+}
+void testUpgradeFrom11()
+{
+    section ("1.2: sessions and presets from 1.1, the new presets");
+    // A 1.1 session (no stereo_mode / riverbed, stateVersion 2) loaded into an instance that has
+    // M/S and Riverbed turned up: it opens exactly as saved (L/R, Riverbed off).
+    juce::MemoryBlock old11;
+    {
+        auto a = prepared();
+        setPlain (*a, P::link, 40.0f);
+        a->getStateInformation (old11);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (old11.getData(), (int) old11.getSize());
+        auto tree = juce::ValueTree::fromXml (*xml);
+        for (auto id : { "stereo_mode", "riverbed", "riverbed_freq" })
+            tree.removeChild (tree.getChildWithProperty ("id", id), nullptr);
+        tree.setProperty ("stateVersion", 2, nullptr);
+        old11.reset();
+        juce::AudioProcessor::copyXmlToBinary (*tree.createXml(), old11);
+    }
+    auto b = prepared();
+    setPlain (*b, P::stereoMode, 1.0f);
+    setPlain (*b, P::riverbed, 70.0f);
+    setPlain (*b, P::riverbedFreq, 200.0f);
+    b->setStateInformation (old11.getData(), (int) old11.getSize());
+    pumpMessages (60);
+    CHECK (plain (*b, P::stereoMode) == 0.0f && plain (*b, P::riverbed) == 0.0f && plain (*b, P::riverbedFreq) == 110.0f,
+           "a 1.1 session opens in L/R with Riverbed off (%.0f / %.0f%% / %.0f Hz)",
+           plain (*b, P::stereoMode), plain (*b, P::riverbed), plain (*b, P::riverbedFreq));
+    CHECK (plain (*b, P::link) == 40.0f, "and keeps its own settings");
+
+    // The new presets load what they promise; the older ones leave M/S and Riverbed off.
+    auto& pm = b->getPresets();
+    CHECK (pm.factoryName (34).endsWith ("Wide Live Mix"), "1.1 presets keep their numbers (%s)", pm.factoryName (34).toRawUTF8());
+    int wide = -1, anchor = -1;
+    for (int i = 0; i < pm.numFactoryPresets(); ++i)
+    {
+        if (pm.factoryName (i).endsWith ("M/S Wide Master")) wide = i;
+        if (pm.factoryName (i).endsWith ("808 Anchor")) anchor = i;
+    }
+    CHECK (wide >= 35 && anchor >= 35, "the 1.2 presets are appended (%d, %d)", wide, anchor);
+    b->setCurrentProgram (anchor);
+    pumpMessages (20);
+    CHECK (plain (*b, P::riverbed) == 70.0f && plain (*b, P::riverbedFreq) == 90.0f && plain (*b, P::stereoMode) == 0.0f,
+           "808 Anchor: Riverbed 70%% at 90 Hz, L/R");
+    b->setCurrentProgram (wide);
+    pumpMessages (20);
+    CHECK (plain (*b, P::stereoMode) == 1.0f && plain (*b, P::riverbed) == 0.0f, "M/S Wide Master: M/S, Riverbed off");
+    b->setCurrentProgram (5);
+    pumpMessages (20);
+    CHECK (plain (*b, P::stereoMode) == 0.0f && plain (*b, P::riverbed) == 0.0f, "a 1.0 preset: L/R, Riverbed off");
+
+    // The new parameters reach the engine.
+    setPlain (*b, P::stereoMode, 1.0f);
+    setPlain (*b, P::riverbed, 55.0f);
+    setPlain (*b, P::riverbedFreq, 80.0f);
+    Music m;
+    play (*b, m, 0.1);
+    const auto e = b->getEngine().getParams();
+    CHECK (e.stereoMode == lv::StereoMode::MS && std::abs (e.riverbed - 0.55f) < 1.0e-6f && e.riverbedHz == 80.0f,
+           "Stereo, Riverbed and its frequency are bound to the engine");
+}
+
+void testSpotifyLoud()
+{
+    section ("1.2: Spotify Loud preview");
+    CHECK (lv::kNumPlatforms == 7 && juce::String (lv::platform (6).name) == "Spotify Loud" && lv::platform (6).limiter,
+           "Spotify Loud is the 7th Downstream platform (appended)");
+    CHECK (lv::platformGainDb (6, -14.0f, -0.2f) == 3.0f, "Spotify Loud turns a -14 LUFS song up 3 dB, past its peaks");
+    CHECK (lv::platformGainDb (0, -14.0f, -0.2f) == 0.0f, "Spotify Normal does not (no headroom)");
+
+    auto p = prepared();
+    Music m;
+    play (*p, m, 4.0);
+    p->setPreview (6);
+    p->tickForTests();
+    play (*p, m, 0.1);
+    CHECK (p->getEngine().getParams().previewLimiter, "previewing Spotify Loud runs its playback limiter");
+    p->setPreview (0);
+    p->tickForTests();
+    play (*p, m, 0.1);
+    CHECK (! p->getEngine().getParams().previewLimiter, "other platforms do not");
+    p->setPreview (6);
+    p->setNonRealtime (true);
+    play (*p, m, 0.1);
+    CHECK (! p->getEngine().getParams().previewLimiter && p->getEngine().getParams().monitorGainDb == 0.0f,
+           "offline: no preview gain, no preview limiter");
+}
+
+juce::File writeTestWav (const juce::String& name, double sr, int len, const std::function<float (int, int)>& gen)
+{
+    auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile (name);
+    file.deleteFile();
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::OutputStream> stream (file.createOutputStream());
+    auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24));
+    if (writer != nullptr)
+    {
+        juce::AudioBuffer<float> b (2, len);
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < len; ++i) b.setSample (c, i, gen (i, c));
+        writer->writeFromAudioSampleBuffer (b, 0, len);
+    }
+    return file;
+}
+
+void testReference()
+{
+    section ("1.2: reference track");
+    // A quiet reference (a 1 kHz tone at -26 dBFS, 44.1 kHz) against a loud master.
+    const auto file = writeTestWav ("lv-reference-test.wav", 44100.0, 44100 * 8,
+                                    [] (int i, int) { return 0.05f * (float) std::sin (2.0 * kPi * 1000.0 * i / 44100.0); });
+    auto p = prepared();
+    auto& ref = p->getReference();
+    CHECK (p->loadReference (file).isEmpty() && ref.hasClip(), "a reference loads");
+    // BS.1770: a full-scale 1 kHz sine in one channel reads -3.01 LUFS, so in both it reads its peak in dBFS.
+    const float expect = 20.0f * std::log10 (0.05f);
+    CHECK (std::abs (ref.getLufs() - expect) < 0.3f, "its loudness is measured (%.2f LUFS, expected %.2f)", ref.getLufs(), expect);
+    CHECK (p->loadReference (juce::File ("/no/such/file.wav")).isNotEmpty(), "a missing file is refused with a message");
+    CHECK (ref.hasClip(), "and the loaded reference stays");
+
+    setPlain (*p, P::push, 8.0f);
+    Music m;
+    play (*p, m, 5.0);
+    p->tickForTests();
+    const float master = p->getVisualState().integrated.load();
+    CHECK (p->isReferenceMatched() && std::abs (ref.getGainDb() - (master - ref.getLufs())) < 0.05f,
+           "matched: the reference plays at the master's loudness (%+.2f dB for %.2f LUFS)", ref.getGainDb(), master);
+
+    // REF on: after the crossfade, the output is the reference at the matched level.
+    p->setReferenceOn (true);
+    juce::MidiBuffer midi;
+    double refE = 0.0;
+    float worstStep = 0.0f, prev = 0.0f;
+    for (int b = 0; b < 200; ++b)
+    {
+        juce::AudioBuffer<float> buf (2, 512);
+        m.fill (buf);
+        p->processBlock (buf, midi);
+        for (int i = 0; i < 512; ++i)
+        {
+            const float x = buf.getSample (0, i);
+            if (b > 0 || i > 0) worstStep = std::max (worstStep, std::abs (x - prev));
+            prev = x;
+        }
+        if (b >= 100) refE += buf.getRMSLevel (0, 0, 512) * buf.getRMSLevel (0, 0, 512);
+    }
+    const double refRms = std::sqrt (refE / 100.0);
+    const double wantRms = 0.05 / std::sqrt (2.0) * std::pow (10.0, ref.getGainDb() / 20.0);
+    CHECK (std::abs (20.0 * std::log10 (refRms / wantRms)) < 0.2, "REF: the reference at the matched level (%.2f dB off)", 20.0 * std::log10 (refRms / wantRms));
+    CHECK (ref.isAudible(), "and it is heard");
+    CHECK (worstStep < 0.5f, "the switch is crossfaded (largest step %.3f)", worstStep);
+
+    // REF off: back to the master after the fade.
+    p->setReferenceOn (false);
+    play (*p, m, 0.1);
+    CHECK (! ref.isAudible(), "REF off: the master again");
+
+    // Never in a bounce: REF on in an offline render changes nothing.
+    auto renderWith = [&file] (bool refOn)
+    {
+        auto q = prepared();
+        setPlain (*q, P::push, 8.0f);
+        q->setNonRealtime (true);
+        q->loadReference (file);
+        Music mm;
+        play (*q, mm, 1.0);
+        q->tickForTests();
+        q->setReferenceOn (refOn);
+        juce::AudioBuffer<float> buf (2, 48000);
+        mm.fill (buf);
+        juce::MidiBuffer mi;
+        q->processBlock (buf, mi);
+        return buf;
+    };
+    const auto a = renderWith (false), b2 = renderWith (true);
+    float diff = 0.0f;
+    for (int i = 0; i < 48000; ++i) diff = std::max (diff, std::abs (a.getSample (0, i) - b2.getSample (0, i)));
+    CHECK (diff == 0.0f, "offline render with REF on = the master, bit for bit (%.2e)", diff);
+
+    // Remembered with the session (REF itself is not: a session opens hearing the master).
+    juce::MemoryBlock state;
+    p->setReferenceOn (true);
+    p->setReferenceMatch (false);
+    p->getStateInformation (state);
+    auto q = prepared();
+    q->setStateInformation (state.getData(), (int) state.getSize());
+    pumpMessages (60);
+    q->tickForTests();
+    CHECK (q->getReference().hasClip() && q->getReference().getFile() == file, "the reference comes back with the session");
+    CHECK (! q->isReferenceOn(), "but REF starts off");
+    CHECK (! q->getReference().isMatching(), "the level-match choice comes back too");
+    CHECK (q->getReference().getGainDb() == 0.0f, "unmatched: the reference at its own level");
+
+    // A preset never carries the reference.
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("LeveeRefPreset");
+    dir.deleteRecursively();
+    dir.createDirectory();
+    p->getPresets().setUserPresetDirectory (dir);
+    const auto pf = dir.getChildFile ("x.lvpreset");
+    CHECK (p->getPresets().saveUser ("x"), "a user preset saves");
+    CHECK (! pf.loadFileAsString().contains ("lv-reference-test"), "without the reference");
+    dir.deleteRecursively();
+
+    p->clearReference();
+    CHECK (! p->getReference().hasClip() && ! p->isReferenceOn(), "cleared");
+    file.deleteFile();
 }
 } // namespace
 
@@ -813,6 +1022,9 @@ int main()
     testFill();
     testState();
     testUpgradeFrom10();
+    testUpgradeFrom11();
+    testSpotifyLoud();
+    testReference();
     testPresets();
     testSoundChangesAreSeamless();
     testCompare();

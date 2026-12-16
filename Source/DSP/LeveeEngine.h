@@ -30,12 +30,23 @@
 // down over 10 ms), so the image stays put while the levee lets go. It only ever lowers a
 // gain, so the ceiling guarantee is untouched; with full Transient Link it changes nothing.
 //
+// Mid/Side (1.2): a LeveePair runs either on left/right or on mid/side. The engine always
+// measures both (true-peak detectors on L, R, M and S) and keeps both kinds of required
+// gains in the history, so a Stereo change is just another pair change: the new pair, in the
+// new domain, is replayed up to date and the engine crossfades between the two pairs'
+// *outputs* (each under the ceiling, so any blend is). Within one domain the crossfade blends
+// gains exactly as 1.1 did. The Crest guard and the clamp always check left and right.
+//
+// Riverbed (1.2) sits after Push, before the Spillway: see Riverbed.h. Spotify Loud (1.2):
+// the Downstream preview can run Spotify's playback limiter after the preview gain.
+//
 // Threading: process() is real-time safe (no allocation, no locks). prepare() and
 // reset() allocate or clear and must not run concurrently with process().
 
 #include "EngineParams.h"
 #include "Limiter.h"
 #include "Loudness.h"
+#include "Riverbed.h"
 #include "Spillway.h"
 #include "Styles.h"
 #include "TruePeak.h"
@@ -102,10 +113,11 @@ private:
         std::array<float, 2> linkDb { 0.0f, 0.0f };   // Release Link: the other channel's release
         int window = 2;
         ReleaseLaw law;
+        bool ms = false;                              // 1.2: channels are mid/side, not left/right
 
         void prepare (double sampleRate, int maxWindow);
-        /** Starts at a window and law with empty history (only the replay or a reset follows). */
-        void start (int newWindow, const ReleaseLaw& newLaw);
+        /** Starts at a window, law and domain with empty history (only the replay or a reset follows). */
+        void start (int newWindow, const ReleaseLaw& newLaw, bool midSide);
         /** Required gains in, the aligned gains out (one sample, both channels). */
         void process (const float req[2], float releaseLink, float linkAttack, int maxWindow, float g[2]) noexcept;
     };
@@ -141,9 +153,16 @@ private:
     // The levee: two pairs, one active; the other takes over on a window change (crossfade).
     std::array<LeveePair, 2> pairs;
     int activePair = 0, wantedWindow = 2;
+    bool wantedMs = false;
     ReleaseLaw wantedLaw;
     int fadePos = -1, fadeLength = 720;              // -1: no crossfade running
     std::array<std::vector<float>, 2> reqHistory;    // recent required gains (replayed on a change)
+    std::array<std::vector<float>, 2> reqHistoryMs;  // the same in mid/side (1.2)
+    std::array<TruePeakDetector, 2> msDetector;       // mid and side true peak (1.2)
+    std::array<DelayLine, 2> msSamplePeakDelay;
+    Riverbed riverbed;
+    // Spotify Loud preview limiter (double: its slow release steps are finer than a float near unity).
+    double streamLimEnv = 0.0, streamLimGain = 1.0, streamLimAtk = 0.0, streamLimRel = 0.0;
     int historyMask = 0, historyPos = 0, replayLength = 248;
     float linkAttack = 0.0f;
     // The ceiling (dB) of the last few ms, so each stage judges a sample against the ceiling
@@ -157,12 +176,12 @@ private:
     float ceilingGainAt (int samplesAgo) const noexcept { return ceilingGainHistory[(size_t) ((ceilingPos - 1 - samplesAgo) & ceilingMask)]; }
 
     Smoother pushGain, ceilingDbSm, spillAmount, clipShapeSm, kneeSm, dcMix, bypassMix, overflowMix, monitorGain,
-             transientLinkSm, releaseLinkSm;
+             transientLinkSm, releaseLinkSm, riverbedSm, riverbedHzSm;
     Random rng;
 
     LoudnessMeter inMeter, outMeter;
     float maxTruePeak = 0.0f;
-    bool wasPlaying = false, lightMetering = false;
+    bool wasPlaying = false, lightMetering = false, riverbedActive = false;
     std::atomic<bool> meterResetRequested { false };
     Stats statistics;
     VisualState visual;

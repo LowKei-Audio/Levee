@@ -1,6 +1,6 @@
 #pragma once
 // Builds every automatable parameter, grouped by panel for hosts that show
-// groups (Levee, Spillway, Timing, Target, Output).
+// groups (Levee, Spillway, Timing, Riverbed, Target, Output).
 
 #include "ParameterIDs.h"
 
@@ -18,4 +18,5 @@ juce::StringArray styleNames();
 juce::StringArray qualityNames();
 juce::StringArray targetNames();
 juce::StringArray ditherNames();
+juce::StringArray stereoModeNames();
 } // namespace lv

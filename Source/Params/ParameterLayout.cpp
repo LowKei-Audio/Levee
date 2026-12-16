@@ -26,6 +26,7 @@ namespace
     juce::String fmtPct (float v, int)      { return juce::String (juce::roundToInt (v)) + "%"; }
     juce::String fmtMs (float v, int)       { return v < 10.0f ? juce::String (v, 2) + " ms" : juce::String (juce::roundToInt (v)) + " ms"; }
     juce::String fmtLufs (float v, int)     { return juce::String (v, 1) + " LUFS"; }
+    juce::String fmtHz (float v, int)       { return juce::String (juce::roundToInt (v)) + " Hz"; }
 
     /** Text -> value for dB, %, ms, LUFS: strips the unit, keeps the sign. */
     float parseNumber (const juce::String& t) { return t.retainCharacters ("0123456789.-+").getFloatValue(); }
@@ -67,6 +68,8 @@ juce::StringArray targetNames()
 
 juce::StringArray ditherNames() { return { "Off", "24-bit", "16-bit" }; }
 
+juce::StringArray stereoModeNames() { return { "L/R", "M/S" }; }
+
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 {
     namespace P = pid;
@@ -89,7 +92,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
                       toggle (P::autoRelease, "Auto Release", true),
                       number (P::link, "Transient Link", Range (0.0f, 100.0f, 0.1f), 100.0f, fmtPct, "%"),
                       // 1.1. Sessions and presets from 1.0 open with 0% (their sound: see StateSchema).
-                      number (P::releaseLink, "Release Link", Range (0.0f, 100.0f, 0.1f), 100.0f, fmtPct, "%"));
+                      number (P::releaseLink, "Release Link", Range (0.0f, 100.0f, 0.1f), 100.0f, fmtPct, "%"),
+                      // 1.2. Older sessions and presets open in L/R (StateSchema).
+                      choice (P::stereoMode, "Stereo", stereoModeNames(), (int) StereoMode::LR));
+
+    // 1.2. Off by default and in every older session and preset (bit-exact when off).
+    auto riverbed = std::make_unique<juce::AudioProcessorParameterGroup> ("riverbed", "Riverbed", " | ");
+    riverbed->addChild (number (P::riverbed, "Riverbed", Range (0.0f, 100.0f, 0.1f), 0.0f, fmtPct, "%"),
+                        number (P::riverbedFreq, "Riverbed Freq", skewed (40.0f, 250.0f, 1.0f, 100.0f), 110.0f, fmtHz, "Hz"));
 
     auto target = std::make_unique<juce::AudioProcessorParameterGroup> ("target", "Target", " | ");
     target->addChild (choice (P::target, "Target", targetNames(), (int) Target::Streaming),
@@ -101,7 +111,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
                       toggle (P::noiseShaping, "Noise Shaping", false),
                       toggle (P::bypass, "Bypass", false));
 
-    layout.add (std::move (levee), std::move (spill), std::move (timing), std::move (target), std::move (output));
+    layout.add (std::move (levee), std::move (spill), std::move (timing), std::move (riverbed), std::move (target), std::move (output));
     return layout;
 }
 } // namespace lv

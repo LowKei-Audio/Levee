@@ -10,7 +10,26 @@ Reaper and others), and as a standalone app.
 
 ----------------------------------------------------------------------------------------------------
 
-What is new in 1.1
+What is new in 1.2
+
+-   Mid/Side limiting: a new Stereo switch (L/R | M/S, in Easy and Pro). In M/S the levee holds the
+    middle and the sides separately, and the sides give way first, so the centre (kick, bass, vocal)
+    keeps its punch while wide hats, pads and reverbs take the limiting. Switching while the music
+    plays is seamless.
+-   Reference track: load a finished song you trust and press REF to flip between it and your
+    master, at the same loudness, without leaving Levee. It is remembered with your session and
+    never reaches a bounce.
+-   Riverbed (Pro): holds the low end steady under heavy limiting, so 808s and bass stop pumping and
+    distorting when you push hard.
+-   Spotify Loud preview: Downstream now has Spotify's Loud setting (−11 LUFS), with the same kind
+    of playback limiter Spotify uses, so you can hear what listeners on that setting hear.
+-   12 new presets built on the new tools (see Presets).
+-   The Pro meters add BED: how much Riverbed is holding.
+
+Your 1.0 and 1.1 sessions and presets open exactly as you saved them (Stereo on L/R, Riverbed off),
+and sound bit for bit the same.
+
+What was new in 1.1
 
 -   Delivery Check: one badge under the loudness gauge tells you whether the master is ready for its
     target, and a card lists what to fix: loudness, true peak, dynamics and streaming turn-down.
@@ -24,13 +43,11 @@ What is new in 1.1
     to about 2 seconds); raising the ceiling while playing (for example clicking from Streaming to
     Club) could square off a few peaks; changing Spillway twice in quick succession could click.
 
-Your 1.0 sessions and presets open exactly as you saved them.
-
 ----------------------------------------------------------------------------------------------------
 
 Installing
 
-1.  Run Levee-1.1.0-Windows-Setup.exe (it updates an installed 1.0 in place).
+1.  Run Levee-1.2.0-Windows-Setup.exe (it updates an installed 1.0 or 1.1 in place).
 2.  Pick VST3 and CLAP plug-ins and standalone app (the default) or Plug-ins only.
 3.  Rescan plug-ins in your DAW. Levee is listed under the vendor LowKei Audio.
 
@@ -69,13 +86,14 @@ Want a different flavour? Pick a preset first (presets never move Push), then pr
 The two views
 
 EASY shows what you need to finish a master: Target and Fill, the loudness gauge with the Delivery
-badge, the River, Push, Ceiling, Style, Spillway, True Peak, the listening tools and Downstream.
+badge, the River, Push, Ceiling, Style, Spillway, True Peak, Stereo (L/R | M/S), the listening tools
+with the reference track, and Downstream.
 
-PRO adds the Spillway Shape and Quality, Timing (Attack, Release, Auto Release, Stereo Link), Output
-(DC Filter, Dither, Noise Shaping, Lock Output), a custom target, loudness range (LRA) and PLR, and
-a panel with three tabs under the River: METERS (level and gain-reduction bars), HISTORY (the last
-minute) and DELIVERY (the full Delivery Check). Switch with EASY / PRO in the header; your choice is
-saved with the session.
+PRO adds the Spillway Shape and Quality, Timing (Attack, Release, Auto Release, Stereo Link),
+Riverbed, Output (DC Filter, Dither, Noise Shaping, Lock Output), a custom target, loudness range
+(LRA) and PLR, and a panel with three tabs under the River: METERS (level and gain-reduction bars),
+HISTORY (the last minute) and DELIVERY (the full Delivery Check). Switch with EASY / PRO in the
+header; your choice is saved with the session.
 
 ----------------------------------------------------------------------------------------------------
 
@@ -102,12 +120,13 @@ Controls
 
 Levee
 
-  Control     What it does
-  ----------- ------------------------------------------------------------------------------------------------------------
-  Push        How hard your mix is pushed into the levee (−12 to +24 dB). More Push = louder. FILL sets it for you.
-  Ceiling     The highest level the output can reach (−12 to 0 dB). −1.0 dB is the safe choice for streaming.
-  Style       How the levee holds the water (see below). It never changes the ceiling.
-  True Peak   Catches the peaks between samples, the ones a DAC or a streaming encoder creates. Leave it on for masters.
+  Control        What it does
+  -------------- -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  Push           How hard your mix is pushed into the levee (−12 to +24 dB). More Push = louder. FILL sets it for you.
+  Ceiling        The highest level the output can reach (−12 to 0 dB). −1.0 dB is the safe choice for streaming.
+  Style          How the levee holds the water (see below). It never changes the ceiling.
+  True Peak      Catches the peaks between samples, the ones a DAC or a streaming encoder creates. Leave it on for masters.
+  Stereo (1.2)   L/R (the default): the levee holds left and right. M/S: it holds the middle and the sides, and the sides give way first, so the centre keeps its punch. Use M/S on wide mixes (supersaws, wide guitars, big reverbs). The Stereo Link knobs (Pro) set how much the middle and sides pull each other down; at 100% M/S sounds the same as L/R.
 
   Style          Best for                                 Character
   -------------- ---------------------------------------- ---------------------------------------------------------------------------
@@ -141,6 +160,21 @@ Timing (Pro)
   Stereo Link: Release      How much the two sides recover together after a peak. At 100% the side that was not hit follows the other one's recovery (smoothly, over about 10 ms), so the image does not wander while the levee lets go. It only matters when Transients is below 100% (the knob dims otherwise).
 
 A wide, steady setting to try: Transients 40%, Release 100% (the Wide Live Mix preset).
+
+Riverbed (Pro, 1.2)
+
+Pushed hard, a limiter pumps the bass: every 808 and kick drags the level down, and a long sub note
+can fold into distortion. Riverbed sits before the levee and holds the low end back a little,
+slowly, only when it is about to hit the ceiling, so the levee has less low end to fight. The rest
+of the mix is untouched.
+
+  Control   What it does
+  --------- --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  Amount    How much the low end is held (0% = off; at 0% the sound is untouched, bit for bit). The BED meter (Pro, METERS tab) and the panel title show how much it is holding right now.
+  Freq      The top of the low end it holds (40 to 250 Hz). 70 to 100 Hz for 808s and subs, 110 to 160 Hz for fuller bass lines.
+
+On a heavy 50 Hz bass pushed 10 dB with a fast release, Riverbed at 100% cuts the bass distortion
+from about 4% to under 0.3%. Try the 808 Anchor or Trap Sub Lock presets.
 
 Output (Pro)
 
@@ -179,12 +213,33 @@ renders offline (a bounce, a freeze or an export), so they cannot end up in your
   -------------- ---------------------------------------------------------------------------------------------------------------------------------------------------
   MATCH          Turns the output down by exactly how much louder Levee made it, as measured. Toggle BYPASS to hear whether the master is better, not just louder.
   OVERFLOW       Plays only what goes over the levee: what the Spillway and the limiter remove. If you can hear the music in it, you are pushing hard.
+  REF (1.2)      Plays your reference track instead of the master, crossfaded, at the same loudness (see below). Press again to come back.
   RESET METERS   Starts the loudness measurement again. Meters also reset whenever your DAW starts playing.
   BYPASS         The original signal, kept in time with Levee's latency
 
   Note: a few DAWs export in real time (rather than offline). Levee cannot tell those exports apart
-  from playback, so switch MATCH and OVERFLOW off before a real-time export. The River shows a badge
-  whenever one is on.
+  from playback, so switch MATCH, OVERFLOW and REF off before a real-time export. The River shows a
+  badge whenever one is on.
+
+Reference track (1.2)
+
+Comparing your master to a finished song you like is the fastest way to hear what is missing. Levee
+does it without a second track in your DAW:
+
+1.  Press LOAD REF (or REF when nothing is loaded) and pick a WAV, AIFF, FLAC, OGG or MP3 file.
+    Levee measures its loudness straight away.
+2.  Play your song for a few seconds, so Levee knows how loud your master is.
+3.  Press REF. You hear the reference, crossfaded, at the same loudness as your master (including
+    MATCH or PREVIEW, if one is on). Press REF again to come back.
+
+The line under the buttons shows the reference, its loudness and how much it is turned to match.
+LEVEL MATCH off plays it at its own level. X removes it.
+
+-   The reference picks up where you left it, and loops.
+-   It is remembered with your session (Levee finds the file again when you reopen it), but never
+    saved in a preset, and REF always starts off.
+-   It never reaches a bounce, a freeze or an offline export.
+-   Files up to 7 minutes are used whole; longer files use the first 7 minutes.
 
 ----------------------------------------------------------------------------------------------------
 
@@ -209,7 +264,7 @@ do about it:
   True peak    The highest true peak is at or under the target's limit (−1 dBTP for streaming; with Custom, your Ceiling)   It tells you to turn TRUE PEAK on, or to lower the Ceiling
   Dynamics     PLR (peak to loudness ratio) is 8 LU or more (6 for the Loud and Club targets)                               Under 4 LU fails as over-squashed: ease Push, or let Spillway take the peaks
   Streaming    No service turns it down more than a master right on your target would get                                   For Streaming and Apple targets, extra turn-down is a note: that loudness is thrown away. Hear it with PREVIEW.
-  Monitoring   (Only shown when on)                                                                                         MATCH, OVERFLOW or PREVIEW is still on: switch it off before a real-time bounce
+  Monitoring   (Only shown when on)                                                                                         MATCH, OVERFLOW, PREVIEW or REF is still on: switch it off before a real-time bounce
 
 The check restarts with the meters (RESET METERS, a new playback pass, or FILL). Play the whole song
 for the most honest answer.
@@ -234,18 +289,20 @@ it.
 
 Downstream shows what each streaming service will do with your song at its current loudness:
 
-  Service        Plays songs at   Louder songs are   Quieter songs are
-  -------------- ---------------- ------------------ ------------------------------------------
-  Spotify        −14 LUFS         turned down        turned up, only as far as −1 dBTP allows
-  Apple Music    −16 LUFS         turned down        left as they are
-  YouTube        −14 LUFS         turned down        left as they are
-  TIDAL          −14 LUFS         turned down        left as they are
-  Amazon Music   −14 LUFS         turned down        left as they are
-  Deezer         −15 LUFS         turned down        left as they are
+  Service              Plays songs at   Louder songs are   Quieter songs are
+  -------------------- ---------------- ------------------ --------------------------------------------------------------------------------------------------------------------------
+  Spotify              −14 LUFS         turned down        turned up, only as far as −1 dBTP allows
+  Apple Music          −16 LUFS         turned down        left as they are
+  YouTube              −14 LUFS         turned down        left as they are
+  TIDAL                −14 LUFS         turned down        left as they are
+  Amazon Music         −14 LUFS         turned down        left as they are
+  Deezer               −15 LUFS         turned down        left as they are
+  Spotify Loud (1.2)   −11 LUFS         turned down        turned up regardless of peaks, then caught by Spotify's playback limiter (Levee's preview runs the same kind of limiter)
 
-Press PREVIEW on a row to hear your song at the level that service would play it. These are the
-published levels as of November 2026. Services can change them, and listeners can switch
-normalisation off, so treat the figures as approximate.
+Press PREVIEW on a row to hear your song at the level that service would play it. Spotify Loud is a
+setting listeners choose in the Spotify app; it is worth a listen for quieter, dynamic masters,
+which it turns up and limits. These are the published levels as of November 2026. Services can
+change them, and listeners can switch normalisation off, so treat the figures as approximate.
 
 ----------------------------------------------------------------------------------------------------
 
@@ -254,7 +311,9 @@ Presets
 Click the preset name for the full list, sorted by where the song is going (Streaming, EDM & Club)
 and by genre (Hip-Hop & Trap, R&B & Pop, Rock & Live, Lo-Fi & Chill), plus Mix Bus & Stems and
 Utility (Safety Brickwall, Broadcast, Podcast, CD 16-bit Master and more). New in 1.1: Smooth Vocal
-Master, Edge Knock, Edge Club and Wide Live Mix.
+Master, Edge Knock, Edge Club and Wide Live Mix. New in 1.2 (M/S and Riverbed): M/S Wide Master,
+Spotify Loud Ready, 808 Anchor, Trap Sub Lock, Club Mono Low, Wide Supersaw, Centre Vocal M/S, Pop
+Low-End Glue, Wide Guitars, Lo-Fi Warm Bottom, Bass Bus Anchor and Mastering M/S Safe.
 
 -   Presets never move Push, because the right level depends on your mix. Pick a preset, then press
     FILL.
@@ -282,13 +341,14 @@ Good to know
 
 -   Latency: Levee looks ahead to catch peaks, so it delays the sound by about 8 ms. It reports this
     to your DAW, which compensates automatically. The latency never changes with the settings.
--   Seamless changes: Attack, Style, Release and Auto Release changes crossfade over 15 ms to the
-    new setting while the music plays, and every knob glides, so automation and preset browsing
-    never click.
+-   Seamless changes: Attack, Style, Release, Auto Release and Stereo changes crossfade over 15 ms
+    to the new setting while the music plays, and every knob glides, so automation and preset
+    browsing never click.
 -   Automating Style: 1.1 adds two styles to the list. A Style automation lane recorded with 1.0 may
     need its points checked (sessions themselves open exactly as saved).
--   CPU: about 6% of one CPU core at 48 kHz at the heaviest setting (Spillway at 8x), measured on a
-    modest cloud processor; a modern desktop uses less.
+-   CPU: about 9% of one CPU core at 48 kHz at the heaviest setting (Spillway at 8x, M/S, Riverbed
+    on), measured on a modest cloud processor; a modern desktop uses less. 1.2 costs about 0.7% of a
+    core more than 1.1 on the same processor.
 -   Sample rates: 44.1 to 192 kHz.
 -   Mono: works on mono tracks too.
 

@@ -24,6 +24,11 @@ inline constexpr const char* release      = "release";        // ms
 inline constexpr const char* autoRelease  = "auto_release";
 inline constexpr const char* link         = "link";           // % Transient Link (named "Stereo Link" in 1.0)
 inline constexpr const char* releaseLink  = "release_link";   // % (1.1)
+inline constexpr const char* stereoMode   = "stereo_mode";    // L/R | M/S (1.2)
+
+// --- Riverbed (1.2: low-end anchor) -----------------------------------------------------------
+inline constexpr const char* riverbed     = "riverbed";       // %
+inline constexpr const char* riverbedFreq = "riverbed_freq";  // Hz
 
 // --- Target -----------------------------------------------------------------------------------
 inline constexpr const char* target       = "target";

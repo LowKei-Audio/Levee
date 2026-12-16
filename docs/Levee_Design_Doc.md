@@ -1,7 +1,7 @@
 # LowKei Levee — Design Document
 
 **Product:** LowKei Levee, a true-peak mastering limiter and loudness maximizer (VST3, CLAP, Windows standalone)
-**Vendor:** LowKei Audio · **Version:** 1.1.0 · **Plugin code:** `Lvee` (manufacturer `Lwki`)
+**Vendor:** LowKei Audio · **Version:** 1.2.0 · **Plugin code:** `Lvee` (manufacturer `Lwki`)
 **Family role:** the last plugin on the master bus. It completes the LowKei mix-bus chain: Tidegate (glue) → the saturation/clipper plugin (shape) → **Levee (final loudness)**.
 
 ---
@@ -35,6 +35,10 @@ Get a mix to a loud, clean, release-ready level in two moves: pick where it is g
 | Latency | Changes with lookahead or oversampling (some hosts handle this badly) | **Constant latency** whatever the settings (388 samples, about 8 ms, at 48 kHz), so Serato and FL never re-sync mid-session |
 | Presets | Load a gain that suits someone else's mix | **Presets never move Push.** Pick a preset, press Fill. **Lock Output** also keeps Ceiling, True Peak and Dither while browsing. |
 | Is it ready to ship? (1.1) | Read four meters and the spec sheet yourself | **Delivery Check**: one badge (ready / note / fix) against the chosen target, and a card of what to change |
+| Wide mixes (1.2) | L/R limiting only (most), or M/S with no ceiling guarantee | **Stereo M/S** with a proved ceiling: the sides give way first so the centre keeps its punch, and a Stereo change crossfades between levees in different domains |
+| Low end under heavy limiting (1.2) | A separate multiband limiter or dynamic EQ | **Riverbed**: a slow low-shelf limiter before the levee, keyed to the ceiling, so the levee stops pumping the bass |
+| Comparing with a reference (1.2) | A separate plugin (Metric AB, REFERENCE) or a second DAW track | **REF**: load a song, flip to it at the master's loudness, never in a bounce |
+| Spotify's Loud setting (1.2) | Not modelled | **Spotify Loud** in Downstream: −11 LUFS, turned up past the peaks, then the playback limiter |
 | Stereo linking (1.1) | One link knob (most), or transient and release linking (Pro-L 2) | **Transients** and **Release** linked separately; Release Link only ever lowers a gain, so the no-overshoot guarantee stands |
 
 ## 4. Engine
@@ -67,6 +71,14 @@ The min-hold then moving-average order guarantees the gain is already down when 
 **Attack, Style, Release and Auto Release changes (1.1)** crossfade between two levees. The engine keeps two `LeveePair`s (both channels at one window and one release law). When a setting asks for another window or law, the idle pair is set to it, brought up to date by replaying the last `maxWindow + 8` required gains (a short history), seeded with the active pair's release envelope, and the engine crossfades to it over 15 ms (raised cosine). Each pair's gain is safe for the samples it is aligned to, so any blend of the two is safe too: the guarantee holds by construction, nothing runs backwards and no release bends mid-recovery. A change that arrives mid-crossfade waits for it to finish. (1.0 glided the window 2 samples per sample, which replayed a little of the gain curve in reverse and clicked while the levee was working: the click checker found 7 such events, up to 5.4x.)
 
 **Release Link (1.1)** sits between the two halves of each limiter channel (`envelope()` then `smooth()`). Each channel may go as low as `ReleaseLink x` the other channel's release envelope (in dB), which it follows down over 10 ms and back up exactly. It only lowers a gain, so the ceiling guarantee is untouched, and with full Transient Link (identical envelopes) it changes no bit. Transient Link is the 1.0 `link` parameter (the detector mix, same ID).
+
+**Mid/Side (1.2).** With Stereo on M/S the levee limits `m = (L+R)/2` and `s = (L−R)/2` and decodes `L = m+s`, `R = m−s`. The decode can add the two, so the guarantee is rebuilt for it: `max(|L|, |R|) = |m| + |s|` exactly, so a pair of gains `(gm, gs)` keeps both outputs at the ceiling `T` whenever `gm·am + gs·as ≤ T`, where `am`, `as` are the mid and side peaks. The linked gain `linked = need(am + as)` meets it with `gm = gs`. With Transient Link below 100%, `midSideRequired()` splits it **side first**: the side goes down to a −12 dB floor before the mid is touched, `gs = max(floor, (T − am)/as)`, `gm = min(1, (T − gs·as)/am)`, and the mid is never cut deeper than `linked`. Both stay on or above the line, then blend toward `linked` by Link. At 100% Link M/S equals L/R (tested to 1e-5). Each sample the engine computes the required gains for **both** domains (true-peak detectors on m and s always run) and keeps a history of each, so a Stereo change uses the same two-levee crossfade as Attack or Style: the new pair is replayed from its own domain's history. Within one domain the 1.1 gain blend is untouched (bit-exact); across domains the two pairs' *outputs* are crossfaded over 15 ms, and both sit under the ceiling, so the blend does too. The Crest guard and the safety clamp stay on L/R.
+
+**Riverbed (1.2)** (`Source/DSP/Riverbed.h`, before the Spillway): an LR4 low band (detection only) drives a slow envelope (8 ms attack, 250 ms release). Above a threshold `ceiling − 3 − 9 dB × Amount` it cuts at 4:1 with a 3 dB knee, at most 12 dB, faded in over the first 10% of Amount. The cut is applied as a dynamic second-order low shelf `H(s) = (M² + √2·M·s + s²) / (1 + √2·s + s²)` at `Freq / √M`, retuned every 32 samples. (Subtracting a gained LR4 band does not work: its phase lag stops the band from cancelling.) The cut engages over 20 ms and lets go over 150 ms; the threshold itself glides over 100 ms, so a Ceiling or Amount jump never thumps the bass. At M = 1 the shelf is an exact identity and the stage drops out, so Riverbed at 0% is bit-exact. Its smoothers run in double: a 20 ms one-pole's steps near unity are finer than a float can hold, so in single precision the gain parked at 0.99997 and never let go (found by the bit-exact-after-off test).
+
+**Spotify Loud preview (1.2):** after the preview gain, a model of Spotify's playback limiter (engages at −1 dB sample peak, 5 ms attack, 100 ms decay, no lookahead), monitoring only. Also in double, for the same reason.
+
+**Reference track (1.2)** (`Source/Audition/ReferencePlayer`): decoded on the message thread (up to 7 minutes at the file's rate), its integrated loudness measured there with the same `LoudnessMeter`. The audio thread mixes it over the output under a try-lock, 20 ms crossfade, linear resampling, looping, moving only while heard. Its gain is `master + monitor gain − reference` (LUFS; integrated once 3 s are measured, short-term before), set by the processor's timer and glided over 50 ms. Off in offline renders (at once, not faded). The file path is stored in the session (never in a preset); REF itself is not.
 
 **Auto release** (dual-stage): a slow envelope follows sustained limiting and a fast one recovers from single hits back to it. Short peaks recover in milliseconds, dense passages do not pump.
 
@@ -106,13 +118,14 @@ Measured results (the tests enforce them):
 |---|---|
 | Levee | Push (−12 to +24 dB), Ceiling (−12 to 0 dBTP), Style (Clear, Punch, Loud, Glue, Safe, Smooth, Edge), True Peak (on/off) |
 | Spillway | Amount (0 to 100%), Shape (hard to soft), Quality (2x, 4x, 8x) |
-| Timing | Attack (0.5 to 5 ms lookahead window), Release (10 to 2000 ms), Auto Release, Stereo Link: Transients (0 to 100%, ID `link`) and Release (0 to 100%, ID `release_link`, 1.1) |
+| Timing | Attack (0.5 to 5 ms lookahead window), Release (10 to 2000 ms), Auto Release, Stereo Link: Transients (0 to 100%, ID `link`) and Release (0 to 100%, ID `release_link`, 1.1), Stereo (L/R, M/S, ID `stereo_mode`, 1.2) |
+| Riverbed (1.2) | Amount (0 to 100%, ID `riverbed`), Freq (40 to 250 Hz, ID `riverbed_freq`) |
 | Target | Streaming (−14 LUFS / −1 dBTP), Apple Music (−16 / −1), Loud (−9 / −0.5), Club (−7 / −0.3), Broadcast EBU R128 (−23 / −1), Podcast (−16 / −1), Custom (−30 to −4 LUFS) |
 | Output | DC Filter, Dither (Off, 24-bit, 16-bit), Noise Shaping, Bypass |
-| Monitoring (not automatable, never saved) | Match, Overflow, Downstream Preview (platform), Reset meters |
+| Monitoring (not automatable, never saved) | Match, Overflow, Downstream Preview (platform; Spotify Loud appended as the 7th, 1.2), REF and the reference track (1.2; its file is kept with the session), Reset meters |
 | Session | Lock Output, A/B compare, MIDI learn on every control |
 
-**Easy view:** the River display; Target buttons; Fill with its status; the loudness gauge (integrated vs target, short-term, true peak) with the Delivery badge (click: the card in a pop-up); Push, Ceiling, Style and Spillway; Match and Overflow; Downstream with Preview.
+**Easy view:** the River display; Target buttons; Fill with its status; the loudness gauge (integrated vs target, short-term, true peak) with the Delivery badge (click: the card in a pop-up); Push, Ceiling, Style and Spillway; True Peak and Stereo (L/R | M/S, 1.2); Match, Overflow and REF with the reference line (1.2); Downstream with Preview.
 **Pro view:** everything in Easy, plus Timing (with both link knobs), Spillway Shape and Quality, Output (DC, dither, shaping), LRA, PLR, the custom target, and a tabbed panel under the River: METERS (gain reduction split into clipper and limiter), HISTORY (the last minute) and DELIVERY (the card; the badge opens it).
 
 **Delivery Check (1.1)** (`Source/DSP/Delivery.h`, JUCE-free, unit tested). Inputs: target, target LUFS, the Ceiling, True Peak mode, integrated loudness, seconds measured, max true peak, monitoring on. Loudness waits for 10 s; a failing true peak shows at once.
@@ -134,6 +147,8 @@ Measured results (the tests enforce them):
 - **Gauge:** a river-gauge staff with the target mark, the integrated reading and the short-term needle.
 - **Downstream:** one row per platform: its reference level, how much it will turn your song down (or up), and a Preview button.
 
+**1.2 state:** schema version 3. Sessions and presets from 1.0 and 1.1 get `stereo_mode` L/R, `riverbed` 0 and `riverbed_freq` 110 Hz added if missing, so they open as saved whatever the instance was set to before the load.
+
 ## 7. Release workflow
 
 The workflow is the same self-tagging one as Breakwater. Bump `project(Levee VERSION x.y.z)`, add a Changes line and merge to `main`. When CI passes, it creates the tag and the release with the installer. Nobody pushes a tag.
@@ -152,20 +167,37 @@ The workflow is the same self-tagging one as Breakwater. Bump `project(Levee VER
 | Fill on a quiet or short passage | Needs at least 3 s above −50 LUFS; otherwise it says so and changes nothing |
 | Wrong streaming numbers | Reference levels from current published figures (Spotify, YouTube, TIDAL, Amazon −14; Deezer −15; Apple −16), labelled approximate in the UI and manual |
 | Scope creep into a mastering suite | v1 is the limiter, its clipper, metering and the monitoring tools only (see Out of scope) |
+| M/S decode passing the ceiling (1.2) | The mid-plus-side peak rule above; tested across Link, detector and Push at the sample-peak level, against a 32x reference for true peak, and with the safety clamp never acting |
+| A Stereo change clicking or overshooting (1.2) | Domain-aware two-levee crossfade, replayed from per-domain histories; tested with 34 switches while limiting (under the ceiling, no clamp hits, sharpest 1.00x the steady sound) and in the static click check |
+| Riverbed thumping the bass on changes (1.2) | Slow let-go and a gliding threshold; found by the static click check (three events up to 1.45x) and fixed (0 clicks) |
+| A reference ending up in a bounce, or loading from the audio thread (1.2) | Off at once in offline renders (tested bit-exact); decoding and loudness measurement on the message thread; the audio thread only try-locks |
 | Playback differs from bounce | Deterministic DSP, `-ffp-contract=off`, bit-exact test across block sizes; dither noise seeded |
 
 ## 9. Shared LowKei infrastructure (from Breakwater 1.0.0)
 
 SoundChangeGate, StateGuard, MidiLearn, PresetManager, the audition player, the LookAndFeel and controls, the CI validators (pluginval strictness 10, Steinberg VST3 validator, clap-validator), the Inno Setup installer, the self-tagging release job and the docs builder.
 
-## 10. Out of scope (1.1)
+## 10. Out of scope (1.2)
 
-- Multiband limiting, mid/side limiting (held for 1.2: its decode can push L/R past the ceiling, so it needs its own guarantee), external sidechain, surround
-- Spotify Loud-mode limiter emulation, codec preview
+- Multiband limiting, external sidechain, surround
+- Codec preview (AAC / Opus artefacts)
+- Reference track: loops and A/B only (no waveform, loop region or several references)
 - Upward compression and transient emphasis (the separate saturation/clipper plugin covers shaping)
 - macOS builds and code signing (deferred family-wide)
 
-## 11. Verification (1.1.0)
+## 11. Verification (1.2.0)
+
+| Suite | Result |
+|---|---|
+| DSP tests (`LeveeTests`) | 729 checks pass (684 in 1.1). New: M/S under the ceiling for Link 0 / 0.5 / 1, Push 6 and 12 dB, sample and true peak (32x reference: −1.003, −0.999, −0.997 dBTP at a −1 ceiling), no clamp hits; M/S at full Link equals L/R (1e-5); side first keeps the centre 1.33 dB louder than L/R at Link 0; 34 Stereo switches while limiting are click-free (sharpest 1.00x the steady sound, sample and true peak), under the ceiling; Riverbed cuts bass distortion (50 Hz pushed 10 dB: 3.98% → 0.27%), keeps the ceiling, reports its cut, settles back to the exact dry path when off, and is click-free under automation (15 jumps of amount and frequency, sharpest 0.96x); the Spotify Loud limiter holds a steady tone at −1 dBFS, is bit-exact below its threshold and lets go completely |
+| Plugin tests (`LeveePluginTests`) | 373 checks pass (369 with these new ones before the final UI check). New: 21 parameters; a 1.1 session opens in L/R with Riverbed off even over an instance set to M/S and 70%; 47 programs with the 1.0 and 1.1 numbers unchanged; 808 Anchor and M/S Wide Master load what they say; Spotify Loud as the 7th platform (+3 dB on a −14 LUFS song with −0.2 dBTP peaks), its limiter only while previewing it and never offline; the reference track: loudness measured (−26.01 LUFS, expected −26.02), matched to the master within 0.2 dB, crossfaded, bit-exact with REF on in an offline render, back with the session (REF off, level-match choice kept), never in a user preset |
+| Click check (`LeveeCheck static`, CI test `LeveeClicks`) | 2,068 events over 47 presets: **0 clicks, worst 1.09x**. Stereo flips at most 1.04x |
+| Preset null test (`LeveeCheck render`, 1.1.0 vs 1.2.0) | **35 of 35** programs from 1.1 bit-identical |
+| pluginval (Linux VST3) | Strictness 10: all 25 test groups passed |
+| CPU | 10 s of stereo at 48 kHz (Spillway 8x) on the build machine: 1.1.0 about 0.82 s, 1.2.0 about 0.89 s in L/R (the mid/side detectors always run, so a Stereo change is seamless), 0.90 s in M/S with Riverbed |
+| Windows (CI) | pluginval strictness 10, Steinberg VST3 validator, clap-validator, Inno Setup installer, and all of the above |
+
+## 12. Verification (1.1.0)
 
 | Suite | Result |
 |---|---|
@@ -178,7 +210,7 @@ SoundChangeGate, StateGuard, MidiLearn, PresetManager, the audition player, the 
 | CPU | 10 s of stereo at 48 kHz (Spillway 8x) in about 0.8 to 0.95 s on the build machine, the same as 1.0.0 within its measurement noise: the second levee only runs during a crossfade |
 | Windows (CI) | pluginval strictness 10, Steinberg VST3 validator, clap-validator, Inno Setup installer, and all of the above |
 
-## 12. Verification (1.0.0)
+## 13. Verification (1.0.0)
 
 | Suite | Result |
 |---|---|

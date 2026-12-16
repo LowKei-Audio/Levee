@@ -5,12 +5,14 @@
 // (fixed aspect, resizable 50%..200%), so it looks identical at every size and DPI.
 // Two layouts share the same components:
 //   Easy - Target and FILL, the loudness gauge with the Delivery badge (its card
-//          pops up on a click), the River, MATCH / OVERFLOW, Push, Ceiling, Style,
-//          Spillway, True Peak, and Downstream.
+//          pops up on a click), the River, MATCH / OVERFLOW / REF and the reference
+//          track, Push, Ceiling, Style, Spillway, True Peak, Stereo (L/R | M/S), and
+//          Downstream.
 //   Pro  - everything in Easy plus Spillway Shape and Quality, Timing (Attack,
-//          Release, Auto, Transient and Release Link), Output (DC filter, dither,
-//          noise shaping, Lock Output), the custom target, LRA / PLR, and a tabbed
-//          panel: METERS (bars), HISTORY (the last minute) and DELIVERY (the card).
+//          Release, Auto, Transient and Release Link), Riverbed (amount and
+//          frequency), Output (DC filter, dither, noise shaping, Lock Output), the
+//          custom target, LRA / PLR, and a tabbed panel: METERS (bars), HISTORY (the
+//          last minute) and DELIVERY (the card).
 //
 // The theme follows the OS light/dark setting live. A 60 Hz timer samples the
 // engine telemetry and repaints only the animated views. In the standalone app
@@ -95,7 +97,7 @@ private:
     Canvas canvas;
     lv::ui::HeaderBar header;
     lv::ui::RiverView river;
-    lv::ui::ChoiceGrid targets, styles;
+    lv::ui::ChoiceGrid targets, styles, stereo;
     lv::ui::FillPanel fill;
     lv::ui::LoudnessGauge gauge;
     lv::ui::DownstreamPanel downstream;
@@ -114,12 +116,15 @@ private:
     std::map<juce::String, std::unique_ptr<lv::ui::Knob>> knobs;
     std::vector<std::unique_ptr<juce::Component>> others;   // toggles, selectors
     lv::ui::Selector *quality = nullptr, *dither = nullptr;
+    lv::ui::MiniSlider *riverbed = nullptr, *riverbedFreq = nullptr;   // Pro (1.2)
 public:
     /** Tests: the tabbed Pro panel and the Delivery badge. */
     int getMeterTab() const noexcept { return meterTab; }
     void selectMeterTab (int tab) { showMeterTab (tab); }
     lv::ui::DeliveryBadge& getDeliveryBadge() noexcept { return delivery; }
     lv::ui::LoudnessHistory& getHistory() noexcept { return history; }
+    lv::ui::MonitorStrip& getMonitor() noexcept { return monitor; }
+    lv::ui::ChoiceGrid& getStereoSwitch() noexcept { return stereo; }
 private:
     lv::ui::LedToggle *truePeak = nullptr, *autoRelease = nullptr, *dcFilter = nullptr, *noiseShaping = nullptr;
 

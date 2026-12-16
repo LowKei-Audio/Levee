@@ -151,6 +151,38 @@ public:
         return std::min (dbToGain (grDb), over > 0.0f ? ceiling / detect : 1.0f);
     }
 
+    /** Lowest side gain M/S mode reaches before it takes reduction from the mid (-12 dB). */
+    static constexpr float kSideFloor = 0.25118864f;
+
+    /** M/S (1.2): required (mid, side) gains for one sample. Every L/R peak is |m| + |s|
+        (max(|m + s|, |m - s|) = |m| + |s|, and the same holds for the detectors' peaks), so
+        the ceiling asks rm am + rs as <= linked (am + as), where `linked` is what a linked
+        limiter needs for that peak. Smaller gains always keep that rule, which is all the
+        no-overshoot guarantee needs, per channel. Two answers meet it with equality:
+          linked      rm = rs = linked
+          side first  the side comes down first (to -12 dB), then the mid; the mid is never cut
+                      deeper than a linked limiter would cut it (below -12 dB of reduction side
+                      first has nothing to offer and is the linked answer)
+        t (Transient Link) blends them: a blend of two answers is an answer. */
+    static void midSideRequired (float am, float as, float linked, float t, float& rm, float& rs) noexcept
+    {
+        if (linked >= 1.0f) { rm = rs = 1.0f; return; }
+        float sm = linked, ss = linked;
+        if (linked > kSideFloor && as > 1.0e-12f)
+        {
+            const float T = linked * (am + as);
+            if (am <= 1.0e-12f) { sm = 1.0f; ss = linked; }
+            else
+            {
+                ss = std::max (kSideFloor, (T - am) / as);
+                sm = std::min (1.0f, (T - ss * as) / am);
+            }
+        }
+        t = std::clamp (t, 0.0f, 1.0f);
+        rm = sm + (linked - sm) * t;
+        rs = ss + (linked - ss) * t;
+    }
+
     /** Feeds one required gain; returns the gain for the sample fed window() steps earlier. */
     float process (float gReq) noexcept { return smooth (envelope (gReq)); }
 

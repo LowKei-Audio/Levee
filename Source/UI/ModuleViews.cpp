@@ -349,7 +349,32 @@ void DownstreamPanel::paint (juce::Graphics& g)
             g.setColour (p.panelEdge.withAlpha (0.5f));
             g.fillRect (row.getX(), row.getY(), rows[(size_t) i].getWidth(), 1.0f);
         }
-        const bool compact = row.getWidth() < 220.0f;   // Pro column: the verdict goes under the name
+        const bool compact = row.getWidth() < 220.0f;   // narrow column: the verdict goes under the name
+        if (compact && row.getHeight() < 44.0f)
+        {
+            // Dense (1.2: seven platforms): name and level on one line, the verdict under them.
+            auto top = row.removeFromTop (row.getHeight() * 0.5f);
+            g.setColour (p.text);
+            g.setFont (Theme::labelFont (11.5f));
+            g.drawText (pl.name, top, juce::Justification::bottomLeft);
+            g.setColour (p.textDim);
+            g.setFont (Theme::labelFont (9.5f));
+            g.drawText (juce::String (pl.referenceLufs, 0) + " LUFS", top, juce::Justification::bottomRight);
+            juce::String verdict;
+            juce::Colour vc = p.text;
+            if (loud <= -100.0f) { verdict = "play to measure"; vc = p.textDim; }
+            else
+            {
+                const float gain = lv::platformGainDb (i, loud, tm.maxTpDb);
+                if (gain < -0.05f)     { verdict = "turned down " + juce::String (-gain, 1) + " dB"; vc = gain < -3.0f ? p.magenta : p.text; }
+                else if (gain > 0.05f) { verdict = "turned up " + juce::String (gain, 1) + " dB" + (pl.limiter ? ", limited" : ""); vc = p.teal; }
+                else                   verdict = "plays as is";
+            }
+            g.setColour (vc);
+            g.setFont (Theme::labelFont (10.0f));
+            g.drawText (verdict, row, juce::Justification::topLeft);
+            continue;
+        }
         auto name = compact ? row.withSizeKeepingCentre (row.getWidth(), juce::jmin (row.getHeight(), 48.0f))
                             : row.removeFromLeft (row.getWidth() * 0.46f);
         g.setColour (p.text);
@@ -366,7 +391,7 @@ void DownstreamPanel::paint (juce::Graphics& g)
         {
             const float gain = lv::platformGainDb (i, loud, tm.maxTpDb);
             if (gain < -0.05f)     { what = "turned down " + juce::String (-gain, 1) + " dB"; c = gain < -3.0f ? p.magenta : p.text; }
-            else if (gain > 0.05f) { what = "turned up " + juce::String (gain, 1) + " dB"; c = p.teal; }
+            else if (gain > 0.05f) { what = "turned up " + juce::String (gain, 1) + " dB" + (pl.limiter ? ", limited" : ""); c = p.teal; }
             else                   what = "plays as is";
         }
         if (compact)
@@ -386,8 +411,8 @@ void DownstreamPanel::paint (juce::Graphics& g)
     }
     g.setColour (p.textDim);
     g.setFont (Theme::labelFont (9.5f));
-    g.drawFittedText ("Approximate published levels (Nov 2026); services can change them. Louder than the reference "
-                      "is simply turned down.", note.toNearestInt(), juce::Justification::centredLeft, 3);
+    g.drawFittedText ("Approximate published levels (Nov 2026); services can change them. Spotify Loud is the "
+                      "listener's Loud setting: it turns up past the peaks and limits playback.", note.toNearestInt(), juce::Justification::centredLeft, 3);
 }
 
 // --- MeterBars --------------------------------------------------------------------------------
@@ -398,7 +423,7 @@ void MeterBars::paint (juce::Graphics& g)
     Theme::get().drawScreen (g, r);
     r = r.reduced (8.0f);
     auto labels = r.removeFromBottom (14.0f);
-    const float w = r.getWidth() / 4.0f;
+    const float w = r.getWidth() / 5.0f;
 
     auto level = [&] (int i, const juce::String& name, float db, float tpDb, juce::Colour c)
     {
@@ -441,6 +466,7 @@ void MeterBars::paint (juce::Graphics& g)
     level (1, "OUT", tm.outDb, tm.outTpDb, kWater.withSaturation (0.4f));
     reduction (2, "LEVEE", tm.grDb, kHeld);
     reduction (3, "SPILL", tm.spillDb, kSpill);
+    reduction (4, "BED", tm.riverbedDb, kWater.withSaturation (0.75f).darker (0.2f));   // 1.2: Riverbed
 }
 
 // --- MonitorStrip -----------------------------------------------------------------------------
@@ -455,25 +481,71 @@ MonitorStrip::MonitorStrip (LeveeProcessor& p, ParamContext& ctx)
     matchButton.onClick = [this] { proc.setMatch (! proc.isMatch()); refresh(); };
     overflowButton.onClick = [this] { proc.setOverflow (! proc.isOverflow()); refresh(); };
     resetButton.onClick = [this] { proc.resetMeters(); };
-    for (auto* b : { &matchButton, &overflowButton, &resetButton }) { b->setClickingTogglesState (false); addAndMakeVisible (b); }
+    for (auto* b : { &matchButton, &overflowButton, &refButton, &resetButton }) { b->setClickingTogglesState (false); addAndMakeVisible (b); }
     addAndMakeVisible (bypassButton);
+
+    // Reference track (1.2).
+    refButton.setTooltip ("REF: hear your reference track instead of the master, at the same loudness (monitoring only: never in a bounce)");
+    refButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3fae74));
+    refButton.onClick = [this]
+    {
+        if (! proc.getReference().hasClip()) { chooseReference(); return; }
+        proc.setReferenceOn (! proc.isReferenceOn());
+        refresh();
+    };
+    loadButton.setTooltip ("Load a finished song to compare against (WAV, AIFF, FLAC, OGG, MP3). It is remembered with the session, never in a preset.");
+    loadButton.onClick = [this] { chooseReference(); };
+    clearButton.setTooltip ("Remove the reference track");
+    clearButton.onClick = [this] { proc.clearReference(); refMessage.clear(); refresh(); };
+    levelMatch.setTooltip ("Level match: play the reference at your master's loudness, so you compare tone and punch, not volume");
+    levelMatch.onClick = [this] { proc.setReferenceMatch (levelMatch.getToggleState()); refresh(); };
+    for (auto* b : { &loadButton, &clearButton }) { b->setClickingTogglesState (false); addAndMakeVisible (b); }
+    addAndMakeVisible (levelMatch);
     refresh();
+}
+
+void MonitorStrip::chooseReference()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Load a reference track", juce::File(), lv::ReferencePlayer::wildcard());
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this] (const juce::FileChooser& fc)
+                          {
+                              const auto f = fc.getResult();
+                              if (f == juce::File()) return;
+                              refMessage = proc.loadReference (f);
+                              if (refMessage.isEmpty() && proc.getReference().wasTruncated())
+                                  refMessage = "Long file: the first 7 minutes are used.";
+                              refresh();
+                          });
 }
 
 void MonitorStrip::resized()
 {
     auto r = getLocalBounds();
-    auto buttons = r.removeFromTop (34);
-    const int w = buttons.getWidth() / 4;
-    for (auto* b : std::initializer_list<juce::Component*> { &matchButton, &overflowButton, &resetButton, &bypassButton })
+    auto buttons = r.removeFromTop (32);
+    const int w = buttons.getWidth() / 5;
+    for (auto* b : std::initializer_list<juce::Component*> { &matchButton, &overflowButton, &refButton, &resetButton, &bypassButton })
         b->setBounds (buttons.removeFromLeft (w).reduced (3, 2));
-    info = r.toFloat().reduced (4.0f, 4.0f);
+
+    auto line = r.removeFromTop (28).reduced (0, 2);
+    loadButton.setBounds (line.removeFromLeft (w).reduced (3, 0));
+    clearButton.setBounds (line.removeFromRight (24).reduced (0, 0));
+    line.removeFromRight (4);
+    levelMatch.setBounds (line.removeFromRight (118));
+    refLine = line.toFloat().reduced (6.0f, 0.0f);
+    info = r.toFloat().reduced (4.0f, 2.0f);
 }
 
 void MonitorStrip::refresh()
 {
     matchButton.setToggleState (proc.isMatch(), juce::dontSendNotification);
     overflowButton.setToggleState (proc.isOverflow(), juce::dontSendNotification);
+    const bool has = proc.getReference().hasClip();
+    refButton.setToggleState (proc.isReferenceOn(), juce::dontSendNotification);
+    refButton.setAlpha (has ? 1.0f : 0.6f);
+    clearButton.setVisible (has);
+    levelMatch.setVisible (has);
+    levelMatch.setToggleState (proc.getReference().isMatching(), juce::dontSendNotification);
     repaint();
 }
 
@@ -486,11 +558,30 @@ void MonitorStrip::paint (juce::Graphics& g)
     else if (proc.isMatch())
         text = "Match: output " + signedDb (proc.getMonitorGainDb()) + " dB, at the input's loudness. Toggle BYPASS to compare.";
     if (proc.isOverflow()) text = (text.isEmpty() ? juce::String() : text + " ") + "Overflow: hearing only what the levee holds back.";
+    if (proc.isReferenceOn()) text = "REF: hearing your reference" + juce::String (proc.isReferenceMatched() ? ", matched to the master." : ".");
     if (text.isEmpty())
-        text = "MATCH compares at equal loudness. OVERFLOW plays what the levee holds back. Neither ever reaches a bounce.";
+        text = "MATCH compares at equal loudness. OVERFLOW plays what the levee holds back. REF plays your reference. None ever reaches a bounce.";
     g.setColour (proc.isMonitoring() ? p.fire : p.textDim);
     g.setFont (Theme::labelFont (11.0f));
     g.drawFittedText (text, info.toNearestInt(), juce::Justification::centredLeft, 2);
+
+    // The reference line.
+    const auto& ref = proc.getReference();
+    juce::String line;
+    juce::Colour c = p.textDim;
+    if (refMessage.isNotEmpty()) { line = refMessage; c = ref.hasClip() && ! refMessage.startsWith ("That") ? p.textDim : p.magenta; }
+    else if (! ref.hasClip()) line = "No reference loaded";
+    else
+    {
+        line = ref.getName() + "  " + (ref.getLufs() > -100.0f ? juce::String (ref.getLufs(), 1) + " LUFS" : juce::String ("silent"));
+        if (! ref.isMatching())                line += "  (own level)";
+        else if (proc.isReferenceMatched())    line += "  " + signedDb (ref.getGainDb()) + " dB to match";
+        else                                   line += "  (play the master to match)";
+        c = p.text;
+    }
+    g.setColour (c);
+    g.setFont (Theme::labelFont (11.0f));
+    g.drawFittedText (line, refLine.toNearestInt(), juce::Justification::centredLeft, 1);
 }
 // --- Delivery Check -----------------------------------------------------------------------------
 lv::DeliveryReport currentDelivery (LeveeProcessor& p, const Telemetry& t)

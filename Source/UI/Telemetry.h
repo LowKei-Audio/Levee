@@ -20,6 +20,7 @@ struct Telemetry
     // Meters (dB), with fall-back.
     float inDb = kFloorDb, outDb = kFloorDb, outTpDb = kFloorDb;
     float grDb = 0.0f, spillDb = 0.0f;              // <= 0, held then released
+    float riverbedDb = 0.0f;                        // 1.2: Riverbed's low-shelf cut (<= 0)
 
     // Loudness (from the engine, every 100 ms).
     float momentary = -150.0f, shortTerm = -150.0f, integrated = -150.0f, range = 0.0f;
@@ -52,6 +53,7 @@ struct Telemetry
         const float tp = db (v.outTruePeak.exchange (0.0f, rl));
         const float gr = v.limiterDb.exchange (0.0f, rl);
         const float sp = v.spillwayDb.exchange (0.0f, rl);
+        const float rb = v.riverbedDb.exchange (0.0f, rl);
 
         const float fall = 24.0f * dtSeconds;       // meters fall 24 dB/s
         auto meter = [fall] (float& m, float now) { m = now >= m ? now : std::max (now, m - fall); m = std::max (m, kFloorDb); };
@@ -61,6 +63,7 @@ struct Telemetry
         const float rise = 20.0f * dtSeconds;       // gain reduction releases 20 dB/s on screen
         grDb = gr <= grDb ? gr : std::min (gr, grDb + rise);
         spillDb = sp <= spillDb ? sp : std::min (sp, spillDb + rise);
+        riverbedDb = rb <= riverbedDb ? rb : std::min (rb, riverbedDb + rise);
 
         momentary = v.momentary.load (rl);
         shortTerm = v.shortTerm.load (rl);

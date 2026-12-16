@@ -11,9 +11,9 @@
 // SoundChangeGate: the audio thread keeps the old settings until every new value
 // is written, then takes them all at once (the engine glides to them).
 //
-// Monitoring (Match, Overflow, Downstream preview) is session-only, never saved and
-// never automatable, and is switched off whenever the host renders offline, so it
-// can never end up in a bounce.
+// Monitoring (Match, Overflow, Downstream preview, the reference track) is
+// session-only, never saved as sound and never automatable, and is switched off
+// whenever the host renders offline, so it can never end up in a bounce.
 //
 // Fill: the message thread allocates a capture buffer; the audio thread copies the
 // raw input into it (try-lock, never blocks); a worker thread then renders it
@@ -21,6 +21,7 @@
 // one host gesture.
 
 #include "Audition/AuditionPlayer.h"
+#include "Audition/ReferencePlayer.h"
 #include "DSP/Fill.h"
 #include "DSP/LeveeEngine.h"
 #include "Presets/PresetManager.h"
@@ -78,6 +79,7 @@ public:
     lv::VisualState& getVisualState() noexcept             { return engine.getVisualState(); }
     const lv::LeveeEngine& getEngine() const noexcept      { return engine; }
     lv::AuditionPlayer& getAudition() noexcept             { return audition; }
+    lv::ReferencePlayer& getReference() noexcept           { return reference; }
 
     /** True when running as the standalone app (enables the audition player). */
     bool isStandalone() const noexcept { return wrapperType == wrapperType_Standalone || forceAudition; }
@@ -115,8 +117,19 @@ public:
     int  getPreview() const noexcept     { return previewPlatform.load(); }
     /** The monitoring gain in use (dB), for the display. */
     float getMonitorGainDb() const noexcept { return monitorGainDb.load(); }
-    bool isMonitoring() const noexcept   { return match.load() || overflow.load() || previewPlatform.load() >= 0; }
+    bool isMonitoring() const noexcept   { return match.load() || overflow.load() || previewPlatform.load() >= 0 || reference.isActive(); }
     void resetMeters() noexcept          { engine.requestMeterReset(); }
+
+    // --- Reference track (1.2; session only, realtime only) ---
+    /** Loads a reference (message thread). Returns an error message, or empty on success. */
+    juce::String loadReference (const juce::File& file);
+    void clearReference();
+    /** REF: hear the reference instead of the master (crossfaded, level-matched). */
+    void setReferenceOn (bool on) noexcept { reference.setActive (on); }
+    bool isReferenceOn() const noexcept    { return reference.isActive(); }
+    void setReferenceMatch (bool on);
+    /** True once the master has been measured long enough to match the reference to it. */
+    bool isReferenceMatched() const noexcept { return referenceMatched.load(); }
 
     // --- Fill ---
     enum class FillPhase { Idle, Listening, Analysing, Done, Failed };
@@ -151,6 +164,8 @@ private:
     void updateEngineParams() noexcept;
     void updateSound() noexcept;
     void updateMonitorGain();
+    void updateReferenceGain();
+    void loadPendingReference();
     void pollFill();
     void captureInput (const float* left, const float* right, int n) noexcept;
     void joinWorker();
@@ -169,6 +184,9 @@ private:
     lv::MidiLearn midiLearn;   // after apvts: sized from the parameter list
     lv::LeveeEngine engine;
     lv::AuditionPlayer audition;
+    lv::ReferencePlayer reference;
+    std::atomic<bool> referenceMatched { false };
+    juce::File pendingReference;               // (sessionLock) from a state load; the timer loads it
     juce::AudioBuffer<float> monoScratch; // right channel for mono layouts
 
     /** One parameter -> engine field mapping. Built once; read lock-free per block. */

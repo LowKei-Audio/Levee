@@ -58,6 +58,7 @@ LeveeEditor::LeveeEditor (LeveeProcessor& p)
       river (p, ctx, telemetry),
       targets (ctx, P::target, targetBlurbs()),
       styles (ctx, P::style, styleBlurbs()),
+      stereo (ctx, P::stereoMode),
       fill (p),
       gauge (p, telemetry),
       downstream (p, telemetry),
@@ -72,7 +73,7 @@ LeveeEditor::LeveeEditor (LeveeProcessor& p)
     lastTick = juce::Time::getMillisecondCounterHiRes() * 0.001;
 
     addAndMakeVisible (canvas);
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &header, &river, &targets, &styles, &fill, &gauge,
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &header, &river, &targets, &styles, &stereo, &fill, &gauge,
                                                                          &downstream, &meters, &monitor, &lockOutput,
                                                                          &delivery, &deliveryCard, &history })
         canvas.addChildComponent (c);
@@ -93,6 +94,14 @@ LeveeEditor::LeveeEditor (LeveeProcessor& p)
     // A target sets its recommended ceiling too (one click, two gestures).
     for (int i = 0; i < lv::kNumTargets; ++i) targets.setButtonText (i, targetLabel (i));
     targets.onChoose = [this] (int i) { proc.chooseTarget (i); };
+
+    // Stereo (1.2): one levee per side, or mid and side.
+    stereo.setColumns (2);
+    for (auto* c : stereo.getChildren())
+        if (auto* b = dynamic_cast<juce::TextButton*> (c))
+            b->setTooltip (b->getButtonText() == "M/S"
+                               ? "M/S: limit mid and side. The sides give way first, so the centre (kick, bass, vocal) keeps its punch"
+                               : "L/R: limit left and right (Transient Link sets how much each side pulls the other down)");
 
     // --- Knobs (created once, placed by the active layout) ---
     knob (P::push, "Push", Knob::Size::Large);
@@ -118,6 +127,10 @@ LeveeEditor::LeveeEditor (LeveeProcessor& p)
     autoRelease->setTooltip ("Auto Release: quick after single hits, slower on dense passages (less pumping)");
     quality->setTooltip ("Spillway oversampling: higher is smoother clipping, more CPU");
     dither->setTooltip ("Dither for the final export: 16-bit for CD, 24-bit for delivery, Off when Levee is not last");
+    riverbed     = add (new MiniSlider (ctx, P::riverbed, "AMOUNT", pl.teal));
+    riverbedFreq = add (new MiniSlider (ctx, P::riverbedFreq, "FREQ", pl.teal));
+    riverbed->setTooltip ("Riverbed: hold the low end steady under heavy limiting (a slow low-shelf limiter before the levee), so bass and 808s stop pumping and distorting");
+    riverbedFreq->setTooltip ("Riverbed frequency: the top of the low end it holds (40 to 250 Hz)");
 
     if (proc.isStandalone())
     {
@@ -144,12 +157,24 @@ LeveeEditor::LeveeEditor (LeveeProcessor& p)
             g.setFont (Theme::labelFont (11.0f));
             g.drawText ("QUALITY", quality->getBounds().translated (-60, 0).withWidth (56), juce::Justification::centredLeft);
             g.drawText ("DITHER", dither->getBounds().translated (-60, 0).withWidth (56), juce::Justification::centredLeft);
+            // Riverbed's cut, live, in the panel title row.
+            const auto rb = riverbed->getBounds();
+            g.setColour (telemetry.riverbedDb < -0.05f ? colours.teal : colours.textDim);
+            g.setFont (Theme::valueFont (10.5f));
+            g.drawText (telemetry.riverbedDb < -0.05f ? "-" + juce::String (-telemetry.riverbedDb, 1) + " dB LOW" : juce::String ("HOLDING NOTHING"),
+                        juce::Rectangle<int> (rb.getX(), rb.getY() - 30, rb.getWidth() - 4, 18), juce::Justification::centredRight);
+            g.setColour (colours.textDim);
             // Timing: the two halves of the stereo link.
             const auto t = knobs[P::link]->getBounds().getUnion (knobs[P::releaseLink]->getBounds());
             g.setFont (Theme::labelFont (10.0f));
             g.drawText ("STEREO LINK", t.withY (t.getY() - 16).withHeight (14), juce::Justification::centred);
             g.fillRect (juce::Rectangle<int> (t.getX() + 6, t.getY() - 9, 30, 1));
             g.fillRect (juce::Rectangle<int> (t.getRight() - 36, t.getY() - 9, 30, 1));
+        }
+        else
+        {
+            g.setFont (Theme::labelFont (10.0f));
+            g.drawText ("STEREO", stereo.getBounds().withY (stereo.getY() - 15).withHeight (14), juce::Justification::centredLeft);
         }
     };
 
@@ -246,6 +271,7 @@ void LeveeEditor::applyTheme()
     lockOutput.setColour (juce::ToggleButton::tickColourId, p.fire);
     targets.setAccent (p.cyan);
     styles.setAccent (p.teal);
+    stereo.setAccent (p.teal);
     sendLookAndFeelChange();
     layout();
     repaint();
@@ -307,7 +333,8 @@ void LeveeEditor::layoutEasy()
     styles.setShowBlurb (true);
     place (styles, { v.getX() + 10, v.getY() + 170, v.getWidth() - 20, 112 });
     place (*knobs[P::spillway], { v.getX() + 18, v.getY() + 292, 120, 108 });
-    place (*truePeak, { v.getX() + 160, v.getY() + 318, 140, 26 });
+    place (*truePeak, { v.getX() + 160, v.getY() + 300, 140, 26 });
+    place (stereo, { v.getX() + 160, v.getY() + 358, 140, 30 });
 
     auto d = panel (954, 490, 316, 278, "Downstream", p.violet);
     place (downstream, d.reduced (12, 0).withTrimmedTop (32).withTrimmedBottom (6));
@@ -333,7 +360,7 @@ void LeveeEditor::layoutPro()
     // Column B: the River; METERS / HISTORY / DELIVERY; listening.
     auto r = panel (316, 72, 476, 380, "River", p.teal);
     place (river, r.reduced (10, 0).withTrimmedTop (32).withTrimmedBottom (10));
-    auto mt = panel (316, 460, 476, 190, "", p.teal);
+    auto mt = panel (316, 460, 476, 172, "", p.teal);
     for (int i = 0; i < 3; ++i)
         place (meterTabs[(size_t) i], { mt.getX() + 10 + i * 100, mt.getY() + 6, 96, 22 });
     const auto content = mt.reduced (10, 0).withTrimmedTop (34).withTrimmedBottom (10);
@@ -341,8 +368,8 @@ void LeveeEditor::layoutPro()
     place (history, content);
     place (deliveryCard, content);
     showMeterTab (meterTab);
-    auto m = panel (316, 658, 476, 110, "Listen", p.fire);
-    place (monitor, m.reduced (10, 0).withTrimmedTop (32).withTrimmedBottom (4));
+    auto m = panel (316, 640, 476, 128, "Listen", p.fire);
+    place (monitor, m.reduced (10, 0).withTrimmedTop (30).withTrimmedBottom (4));
 
     // Column C: the levee, the Spillway, the output stage.
     auto v = panel (800, 72, 232, 310, "Levee", p.teal);
@@ -350,7 +377,8 @@ void LeveeEditor::layoutPro()
     styles.setColumns (3);
     styles.setShowBlurb (false);
     place (styles, { v.getX() + 10, v.getY() + 150, v.getWidth() - 20, 114 });
-    place (*truePeak, { v.getX() + 14, v.getY() + 272, v.getWidth() - 28, 26 });
+    place (*truePeak, { v.getX() + 10, v.getY() + 272, 112, 26 });
+    place (stereo, { v.getX() + 126, v.getY() + 270, v.getWidth() - 136, 30 });
 
     auto s = panel (800, 390, 232, 180, "Spillway", p.gold);
     placeKnobRow ({ P::spillway, P::clipShape }, { s.getX() + 8, s.getY() + 32, s.getWidth() - 16, 100 });
@@ -368,7 +396,11 @@ void LeveeEditor::layoutPro()
     place (*autoRelease, { tm.getX() + 14, tm.getY() + 134, tm.getWidth() - 28, 26 });
     placeKnobRow ({ P::link, P::releaseLink }, { tm.getX() + 8, tm.getY() + 190, tm.getWidth() - 16, 92 });
 
-    auto d = panel (1040, 370, 232, 398, "Downstream", p.violet);
+    auto rb = panel (1040, 370, 232, 100, "Riverbed", p.teal);
+    place (*riverbed, { rb.getX() + 10, rb.getY() + 34, rb.getWidth() - 20, 26 });
+    place (*riverbedFreq, { rb.getX() + 10, rb.getY() + 66, rb.getWidth() - 20, 26 });
+
+    auto d = panel (1040, 478, 232, 290, "Downstream", p.violet);
     place (downstream, d.reduced (10, 0).withTrimmedTop (32).withTrimmedBottom (6));
 
 }
@@ -385,6 +417,7 @@ void LeveeEditor::updateContextVisibility()
     dim (noiseShaping, ctx.param (P::dither)->getValue() > 0.0f);
     // Release Link only acts when the transients are not fully linked.
     dim (knobs[P::releaseLink].get(), ctx.param (P::link)->getValue() < 0.9995f);
+    dim (riverbedFreq, ctx.param (P::riverbed)->getValue() > 0.0f);
 }
 
 void LeveeEditor::showMeterTab (int tab)

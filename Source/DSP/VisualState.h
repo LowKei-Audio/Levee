@@ -22,6 +22,7 @@ struct VisualState
     // Gain reduction (dB, <= 0), deepest since the GUI last took it.
     std::atomic<float> limiterDb { 0.0f };
     std::atomic<float> spillwayDb { 0.0f };
+    std::atomic<float> riverbedDb { 0.0f };    // 1.2: Riverbed's low-shelf cut
 
     // Loudness (LUFS / LU), published every 100 ms.
     std::atomic<float> momentary { -150.0f }, shortTerm { -150.0f }, integrated { -150.0f };

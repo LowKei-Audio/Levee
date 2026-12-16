@@ -21,6 +21,23 @@ void migrate (juce::ValueTree& root)
         }
         v = 2;
     }
+    if (v < 3)
+    {
+        // 1.2 added Stereo (L/R | M/S) and Riverbed. Older sessions and presets open in L/R with
+        // Riverbed off, exactly their sound, whatever the instance was set to before the load.
+        auto addIfMissing = [&root] (const char* id, float value)
+        {
+            if (root.getChildWithProperty ("id", id).isValid()) return;
+            juce::ValueTree param ("PARAM");
+            param.setProperty ("id", id, nullptr);
+            param.setProperty ("value", value, nullptr);
+            root.appendChild (param, nullptr);
+        };
+        addIfMissing ("stereo_mode", 0.0f);
+        addIfMissing ("riverbed", 0.0f);
+        addIfMissing ("riverbed_freq", 110.0f);
+        v = 3;
+    }
     root.setProperty (kStateVersion, kCurrentVersion, nullptr);
 }
 
@@ -28,6 +45,8 @@ void stripSessionOnly (juce::ValueTree& root)
 {
     root.removeProperty (kUiMode, nullptr);
     root.removeProperty (kLockOutput, nullptr);
+    root.removeProperty (kReference, nullptr);
+    root.removeProperty (kRefMatch, nullptr);
     if (auto c = root.getChildWithName (kCompare); c.isValid()) root.removeChild (c, nullptr);
     if (auto m = root.getChildWithName (kMidiMap); m.isValid()) root.removeChild (m, nullptr);
 }

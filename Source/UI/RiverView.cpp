@@ -254,6 +254,10 @@ void RiverView::paint (juce::Graphics& g)
     if (proc.getPreview() >= 0)
         place ("PREVIEW " + juce::String (lv::platform (proc.getPreview()).name).toUpperCase() + " " + juce::String (proc.getMonitorGainDb(), 1) + " dB", juce::Colour (0xffa595ff));
     else if (proc.isMatch()) place ("MATCH " + juce::String (proc.getMonitorGainDb(), 1) + " dB", kEarth);
+    if (proc.getReference().isAudible())
+        place ("REFERENCE " + proc.getReference().getName().toUpperCase().substring (0, 24)
+               + (proc.isReferenceMatched() ? "  " + juce::String (proc.getReference().getGainDb(), 1) + " dB" : juce::String()),
+               juce::Colour (0xff7ee8a6));
     if (tm.overflow) place ("OVERFLOW: HEARING WHAT IS HELD BACK", kHeld);
     if (proc.getFillState().phase == LeveeProcessor::FillPhase::Listening) place ("FILL IS LISTENING", kTarget);
     if (proc.getFillState().phase == LeveeProcessor::FillPhase::Analysing) place ("FILL IS ANALYSING", kTarget);

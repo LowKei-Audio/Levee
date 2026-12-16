@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Levee VERSION 1.1.0 LANGUAGES C CXX)
+project(Levee VERSION 1.2.0 LANGUAGES C CXX)
 
 # Product identity, shared by the plug-in and the plug-in tests (so the tests check the real values).
 set(LV_PRODUCT_NAME "Levee")
@@ -84,7 +84,8 @@ if(LV_BUILD_PLUGIN)
         Source/State/MidiLearn.cpp
         Source/Presets/PresetManager.cpp
         Source/Presets/FactoryPresets.cpp
-        Source/Audition/AuditionPlayer.cpp)
+        Source/Audition/AuditionPlayer.cpp
+        Source/Audition/ReferencePlayer.cpp)
 
     set(LV_UI_SOURCES
         Source/PluginEditor.cpp

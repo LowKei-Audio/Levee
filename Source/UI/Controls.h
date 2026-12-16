@@ -117,6 +117,8 @@ public:
     MiniSlider (ParamContext& ctx, const juce::String& paramId, const juce::String& label, juce::Colour accent);
     void resized() override;
     void paint (juce::Graphics&) override;
+    /** Replaces the slider's default tooltip (its name and the gestures). */
+    void setTooltip (const juce::String& text) { slider.setTooltip (text + "  (double-click: reset, right-click: MIDI learn)"); }
 
 private:
     ParamContext& ctx;

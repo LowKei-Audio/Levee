@@ -17,9 +17,16 @@ inline constexpr int kNumQualities = 3;
 inline constexpr int qualityFactor (Quality q) noexcept { return q == Quality::X2 ? 2 : q == Quality::X4 ? 4 : 8; }
 
 enum class Dither : int { Off = 0, Bits24, Bits16 };
+
+/** How the levee sees the stereo signal (1.2). LR: left and right. MS: mid and side, taking
+    reduction from the side first so a wide hit does not duck the centre. */
 inline constexpr int kNumDithers = 3;
 
 /** Loudness targets (LUFS integrated / recommended ceiling dBTP). */
+/** 1.2: the levee's channels. MS limits mid and side (sides give way first, the centre stays). */
+enum class StereoMode : int { LR = 0, MS };
+inline constexpr int kNumStereoModes = 2;
+
 enum class Target : int { Streaming = 0, AppleMusic, Loud, Club, Broadcast, Podcast, Custom };
 inline constexpr int kNumTargets = 7;
 
@@ -66,6 +73,11 @@ struct EngineParams
     bool  autoRelease = true;
     float link = 1.0f;             // transient link 0..1: how much each channel's peaks pull the other down
     float releaseLink = 0.0f;      // release link 0..1: how much the channels recover together
+    StereoMode stereoMode = StereoMode::LR;   // 1.2: in M/S, Transient Link 0% = side first, 100% = linked
+
+    // Riverbed (1.2): slow low-end limiting before the Spillway and the levee.
+    float riverbed = 0.0f;         // 0..1 (0 = off, bit-exact)
+    float riverbedHz = 110.0f;     // 40..250 Hz
 
     // Output.
     bool   dcFilter = false;
@@ -76,6 +88,7 @@ struct EngineParams
     // Monitoring (realtime only; the processor switches these off in offline renders).
     bool  overflow = false;        // hear only what the clipper and the limiter removed
     float monitorGainDb = 0.0f;    // Match / Downstream preview gain, after the ceiling
+    bool  previewLimiter = false;  // 1.2: Spotify Loud preview: Spotify's playback limiter after the preview gain
 };
 
 /** Host transport, read once per block. */

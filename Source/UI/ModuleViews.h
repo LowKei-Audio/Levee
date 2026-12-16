@@ -110,6 +110,8 @@ private:
     const Telemetry& tm;
 };
 
+/** Listen: MATCH, OVERFLOW, REF (1.2), RESET METERS, BYPASS; the reference track's line
+    (load, name and level, level match, clear); and what you are hearing. */
 class MonitorStrip : public juce::Component
 {
 public:
@@ -117,12 +119,20 @@ public:
     void resized() override;
     void paint (juce::Graphics&) override;
     void refresh();
+    /** Opens the file chooser for a reference (also what REF does with none loaded). */
+    void chooseReference();
+    /** Tests: the reference line's last message (an error, or empty). */
+    juce::String getReferenceMessage() const { return refMessage; }
 
 private:
     LeveeProcessor& proc;
-    juce::TextButton matchButton { "MATCH" }, overflowButton { "OVERFLOW" }, resetButton { "RESET METERS" };
+    juce::TextButton matchButton { "MATCH" }, overflowButton { "OVERFLOW" }, refButton { "REF" }, resetButton { "RESET METERS" };
     SwitchButton bypassButton;
-    juce::Rectangle<float> info;
+    juce::TextButton loadButton { "LOAD REF" }, clearButton { "X" };
+    juce::ToggleButton levelMatch { "LEVEL MATCH" };
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::String refMessage;
+    juce::Rectangle<float> refLine, info;
 };
 /** The Delivery Check for the current target and readings (message thread). */
 lv::DeliveryReport currentDelivery (LeveeProcessor& p, const Telemetry& t);

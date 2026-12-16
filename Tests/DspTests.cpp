@@ -11,7 +11,8 @@
 // monitoring gain, bypass, dither and noise shaping, the DC filter, meter reset on
 // transport start, NaN recovery, click-free automation of every control, repeatability
 // across block sizes, every sample rate, Fill (accuracy, too quiet, too short,
-// unreachable, matches a real render) and CPU cost.
+// unreachable, matches a real render), 1.2's Mid/Side levee, Riverbed and the Spotify
+// Loud preview limiter, and CPU cost.
 
 #include "DSP/Fill.h"
 #include "DSP/Delivery.h"
@@ -1056,6 +1057,248 @@ void testWindowChangesAndReleaseLink()
 }
 
 // =====================================================================================
+// =====================================================================================
+/** Wide stereo material: a centred kick and bass with hats and a pad spread hard left and right. */
+Stereo wideMusic (int n, float level = 0.5f)
+{
+    auto s = music (n, kSr, level, 11u);
+    Noise noise; noise.s = 99u;
+    float env = 0.0f;
+    for (int i = 0; i < n; ++i)
+    {
+        if (i % 6000 == 0) env = 1.0f;
+        env *= 0.9993f;
+        const float wide = level * (0.6f * env * noise.next() + 0.15f * sine (i, 440.0));
+        s.l[(size_t) i] += wide;
+        s.r[(size_t) i] -= wide;
+    }
+    return s;
+}
+
+double rmsOf (const std::vector<float>& v, int from)
+{
+    double a = 0.0;
+    for (size_t i = (size_t) from; i < v.size(); ++i) a += (double) v[i] * v[i];
+    return std::sqrt (a / (double) (v.size() - (size_t) from));
+}
+
+void testMidSide()
+{
+    section ("1.2: Mid/Side limiting");
+    const auto in = [] { auto w = wideMusic (48000 * 4); w.l = bandLimit (w.l); w.r = bandLimit (w.r); return w; }();
+
+    // The ceiling holds in L/R for every link and both detectors (|L|,|R| <= |m|+|s|).
+    for (bool tp : { false, true })
+        for (float link : { 0.0f, 0.5f, 1.0f })
+            for (float push : { 6.0f, 12.0f })
+            {
+                auto p = baseParams();
+                p.stereoMode = StereoMode::MS;
+                p.truePeak = tp;
+                p.link = link;
+                p.pushDb = push;
+                p.ceilingDb = -1.0f;
+                auto e = makeEngine (p);
+                const auto out = run (*e, in, 256);
+                const float pk = std::max (peakOf (out.l), peakOf (out.r));
+                CHECK (pk <= dbToGain (-1.0f) * 1.00001f, "M/S %s link %.1f push %.0f: sample peak under the ceiling (%.4f dB)",
+                       tp ? "TP" : "SP", link, push, dB (pk));
+                CHECK (e->getVisualState().clampCount.load() == 0, "M/S %s link %.1f push %.0f: the safety clamp never acts",
+                       tp ? "TP" : "SP", link, push);
+                if (tp && push == 12.0f)
+                {
+                    // True peak against the independent 32x reference over one busy second.
+                    const std::vector<float> l (out.l.begin() + 96000, out.l.begin() + 144000);
+                    const std::vector<float> r (out.r.begin() + 96000, out.r.begin() + 144000);
+                    const float rtp = std::max (referenceTruePeak (l), referenceTruePeak (r));
+                    std::printf ("  M/S link %.1f: true peak %.3f dBTP (ceiling -1)\n", link, dB (rtp));
+                    CHECK (dB (rtp) <= -1.0 + 0.05, "M/S link %.1f: true peak at the ceiling (%.3f dBTP)", link, dB (rtp));
+                }
+            }
+
+    // Full Transient Link: M/S is the same levee as L/R (with sample peaks |m|+|s| = max(|L|,|R|)).
+    {
+        auto p = baseParams();
+        p.truePeak = false;
+        p.link = 1.0f;
+        p.pushDb = 9.0f;
+        auto a = makeEngine (p);
+        p.stereoMode = StereoMode::MS;
+        auto b = makeEngine (p);
+        const auto oa = run (*a, in), ob = run (*b, in);
+        float diff = 0.0f;
+        for (int i = 0; i < in.size(); ++i)
+            diff = std::max ({ diff, std::abs (oa.l[(size_t) i] - ob.l[(size_t) i]), std::abs (oa.r[(size_t) i] - ob.r[(size_t) i]) });
+        CHECK (diff < 1.0e-5f, "full link: M/S and L/R give the same output (%.2g)", diff);
+    }
+
+    // Side first: with the link off, a wide transient is taken out of the sides and the centre
+    // (kick, bass, vocal) keeps more of its level than in L/R mode.
+    {
+        auto p = baseParams();
+        p.link = 0.0f;
+        p.pushDb = 9.0f;
+        auto lr = makeEngine (p);
+        p.stereoMode = StereoMode::MS;
+        auto ms = makeEngine (p);
+        const auto olr = run (*lr, in), oms = run (*ms, in);
+        auto midOf = [] (const Stereo& s) { std::vector<float> m (s.l.size()); for (size_t i = 0; i < m.size(); ++i) m[i] = 0.5f * (s.l[i] + s.r[i]); return m; };
+        const double mLr = rmsOf (midOf (olr), 24000), mMs = rmsOf (midOf (oms), 24000);
+        std::printf ("  link 0: centre level %.2f dB in M/S vs L/R\n", dB (mMs / mLr));
+        CHECK (mMs > mLr * dbToGain (0.5f), "M/S keeps the centre louder than L/R (%+.2f dB)", dB (mMs / mLr));
+    }
+
+    // Switching between L/R and M/S while limiting: crossfaded, click-free, under the ceiling.
+    for (bool tp : { false, true })
+    {
+        auto p = baseParams();
+        p.truePeak = tp;
+        p.link = 0.3f;
+        p.pushDb = 9.0f;
+        float steady = 0.0f;
+        for (auto m : { StereoMode::LR, StereoMode::MS })
+        {
+            auto q = p; q.stereoMode = m;
+            auto c = makeEngine (q);
+            steady = std::max (steady, sharpest (run (*c, in, 128), 9600));
+        }
+        auto e = makeEngine (p);
+        int k = 0;
+        const auto out = run (*e, in, 128, [&k] (LeveeEngine& en, int i)
+        {
+            if (i % 2880 != 0) return;
+            auto q = en.getParams();
+            q.stereoMode = (++k & 1) ? StereoMode::MS : StereoMode::LR;
+            en.setParams (q);
+        });
+        const float r = sharpest (out, 9600) / steady;
+        const float pk = std::max (peakOf (out.l), peakOf (out.r));
+        std::printf ("  %s: %d Stereo switches, sharpest %.3fx the steady sound\n", tp ? "true peak" : "sample peak", k, r);
+        CHECK (r < 1.25f, "Stereo switches stay click-free (%.3fx)", r);
+        CHECK (pk <= dbToGain (-1.0f) * 1.00001f, "under the ceiling through every Stereo switch (%.4f dB)", dB (pk));
+        CHECK (e->getVisualState().clampCount.load() == 0, "Stereo switches never need the safety clamp");
+    }
+}
+
+void testRiverbed()
+{
+    section ("1.2: Riverbed (low-end anchor)");
+    // A heavy 50 Hz bass under hats: pushed hard, the levee pumps the bass and the wave folds into harmonics.
+    Noise noise;
+    const auto in = makeSignal (48000 * 4, [&noise] (int i, int)
+    {
+        const float hats = (i % 6000 < 600) ? 0.15f * noise.next() : 0.0f;
+        return sine (i, 50.0, kSr, 0.7f) + hats;
+    });
+    auto p = baseParams();
+    p.pushDb = 10.0f;
+    p.truePeak = false;
+    p.autoRelease = false;
+    p.releaseMs = 30.0f;   // fast: the release follows the bass wave (the worst case)
+    auto off = makeEngine (p);
+    p.riverbed = 1.0f;
+    p.riverbedHz = 110.0f;
+    auto on = makeEngine (p);
+    const auto o0 = run (*off, in), o1 = run (*on, in);
+
+    auto thd = [] (const Stereo& s)
+    {
+        const int from = 96000, len = 48000;
+        const double f = goertzel (s.l, from, len, 50.0);
+        double h = 0.0;
+        for (int k = 2; k <= 6; ++k) { const double v = goertzel (s.l, from, len, 50.0 * k); h += v * v; }
+        return std::sqrt (h) / f;
+    };
+    const double t0 = thd (o0), t1 = thd (o1);
+    std::printf ("  50 Hz bass pushed 10 dB: distortion %.2f%% without, %.2f%% with Riverbed\n", 100.0 * t0, 100.0 * t1);
+    CHECK (t1 < t0 * 0.5, "Riverbed at least halves the bass distortion (%.2f%% -> %.2f%%)", 100.0 * t0, 100.0 * t1);
+    CHECK (std::max (peakOf (o1.l), peakOf (o1.r)) <= dbToGain (-1.0f) * 1.00001f, "Riverbed: the ceiling holds");
+    CHECK (on->getVisualState().riverbedDb.load() < -1.0f, "Riverbed reports its cut (%.2f dB)", on->getVisualState().riverbedDb.load());
+
+    // Off is bit-exact: an engine that had Riverbed on and was turned off settles back to the
+    // same output as one that never had it.
+    {
+        auto q = p;
+        auto e = makeEngine (q);
+        const auto out = run (*e, in, 256, [] (LeveeEngine& en, int i) { if (i == 24064) { auto r = en.getParams(); r.riverbed = 0.0f; en.setParams (r); } });
+        float diff = 0.0f;
+        for (int i = 144000; i < in.size(); ++i) diff = std::max (diff, std::abs (out.l[(size_t) i] - o0.l[(size_t) i]));
+        CHECK (diff < 1.0e-6f, "Riverbed off settles to the exact dry path (%.2g)", diff);
+    }
+
+    // Amount and frequency automated: no clicks.
+    {
+        const auto mus = music (48000 * 3, kSr, 0.6f);
+        auto q = baseParams();
+        q.pushDb = 8.0f;
+        auto c = makeEngine (q);
+        const float steady = sharpest (run (*c, mus, 128), 9600);
+        q.riverbed = 1.0f;
+        auto c2 = makeEngine (q);
+        const float steady2 = std::max (steady, sharpest (run (*c2, mus, 128), 9600));
+        auto e = makeEngine (q);
+        int k = 0;
+        const auto out = run (*e, mus, 128, [&k] (LeveeEngine& en, int i)
+        {
+            if (i % 2400 != 0) return;
+            auto r = en.getParams();
+            ++k;
+            r.riverbed = (k & 1) ? 0.0f : 1.0f;
+            r.riverbedHz = (k & 2) ? 40.0f : 250.0f;
+            en.setParams (r);
+        });
+        const float r = sharpest (out, 9600) / steady2;
+        std::printf ("  %d jumps of Riverbed amount and frequency: sharpest %.3fx the steady sound\n", k, r);
+        CHECK (r < 1.25f, "Riverbed automation stays click-free (%.3fx)", r);
+    }
+}
+
+void testSpotifyLoudPreview()
+{
+    section ("1.2: Spotify Loud preview limiter");
+    // A master at -8 LUFS previewed at Spotify Loud (-11): turned down, no limiting.
+    // A quiet master turned UP by +6 dB: Spotify's limiter holds it near -1 dBFS.
+    const auto in = makeSignal (48000 * 3, [] (int i, int c) { return sine (i, 200.0, kSr, 0.8f, c * 0.2); });
+    auto p = baseParams();
+    p.ceilingDb = -1.0f;
+    p.monitorGainDb = 6.0f;
+    auto raw = makeEngine (p);
+    p.previewLimiter = true;
+    auto lim = makeEngine (p);
+    const auto o0 = run (*raw, in), o1 = run (*lim, in);
+    const float pk0 = peakOf (o0.l, 48000), pk1 = peakOf (o1.l, 48000);
+    std::printf ("  +6 dB preview: %.2f dBFS without, %.2f dBFS with the limiter\n", dB (pk0), dB (pk1));
+    CHECK (pk0 > 1.0f, "without the limiter the preview goes over 0 dBFS (%.2f)", dB (pk0));
+    CHECK (std::abs (dB (pk1) + 1.0) < 0.2, "the limiter holds a steady tone at -1 dBFS (%.2f)", dB (pk1));
+
+    // It lets go completely: a loud second, then quiet, ends bit-exact with a preview that never limited.
+    {
+        auto q = p;
+        q.monitorGainDb = 0.0f;
+        const auto burst = makeSignal (48000 * 4, [] (int i, int) { return sine (i, 200.0, kSr, i < 48000 ? 0.89f : 0.3f); });
+        auto e = makeEngine (q);
+        const auto out = run (*e, burst, 256, [] (LeveeEngine& en, int i)
+        { auto r = en.getParams(); r.monitorGainDb = i < 48000 ? 6.0f : 0.0f; en.setParams (r); });
+        q.previewLimiter = false;
+        auto ref = makeEngine (q);
+        const auto ro = run (*ref, burst, 256, [] (LeveeEngine& en, int i)
+        { auto r = en.getParams(); r.monitorGainDb = i < 48000 ? 6.0f : 0.0f; en.setParams (r); });
+        float d = 0.0f;
+        for (int i = 48000 * 3; i < burst.size(); ++i) d = std::max (d, std::abs (out.l[(size_t) i] - ro.l[(size_t) i]));
+        CHECK (d == 0.0f, "after limiting, the preview limiter lets go completely (%.2g)", d);
+    }
+
+    // Below its threshold the preview limiter does nothing.
+    p.monitorGainDb = -3.0f;
+    auto quietA = makeEngine (p);
+    p.previewLimiter = false;
+    auto quietB = makeEngine (p);
+    const auto qa = run (*quietA, in), qb = run (*quietB, in);
+    float diff = 0.0f;
+    for (int i = 0; i < in.size(); ++i) diff = std::max (diff, std::abs (qa.l[(size_t) i] - qb.l[(size_t) i]));
+    CHECK (diff == 0.0f, "below -1 dBFS the preview limiter is bit-exact (%.2g)", diff);
+}
+
 void testDeliveryCheck()
 {
     section ("1.1: Delivery Check rules");
@@ -1198,6 +1441,16 @@ void testCpu()
     const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
     std::printf ("  10 s of stereo at 48 kHz in %.3f s (%.2f%% of real time, one core)\n", secs, secs * 10.0);
     CHECK (secs < 2.0, "processing is far faster than real time (%.2f s for 10 s)", secs);
+
+    // 1.2's heaviest setting: M/S with Riverbed on.
+    p.stereoMode = StereoMode::MS;
+    p.riverbed = 0.7f;
+    auto e2 = makeEngine (p);
+    const auto t1 = std::chrono::steady_clock::now();
+    run (*e2, in, 512);
+    const double secs2 = std::chrono::duration<double> (std::chrono::steady_clock::now() - t1).count();
+    std::printf ("  M/S + Riverbed: %.3f s (%.2f%% of real time, one core)\n", secs2, secs2 * 10.0);
+    CHECK (secs2 < 2.0, "M/S + Riverbed: far faster than real time (%.2f s for 10 s)", secs2);
 }
 } // namespace
 
@@ -1214,6 +1467,9 @@ int main()
     testDitherDcAndReset();
     testAutomationAndRepeatability();
     testWindowChangesAndReleaseLink();
+    testMidSide();
+    testRiverbed();
+    testSpotifyLoudPreview();
     testDeliveryCheck();
     testFill();
     testCpu();

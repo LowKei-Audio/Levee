@@ -40,6 +40,9 @@ LeveeProcessor::LeveeProcessor()
     bind (P::autoRelease,  [] (E& e, float v) { e.autoRelease = on (v); });
     bind (P::link,         [] (E& e, float v) { e.link = pct (v); });
     bind (P::releaseLink,  [] (E& e, float v) { e.releaseLink = pct (v); });
+    bind (P::stereoMode,   [] (E& e, float v) { e.stereoMode = (lv::StereoMode) juce::jlimit (0, lv::kNumStereoModes - 1, idx (v)); });
+    bind (P::riverbed,     [] (E& e, float v) { e.riverbed = pct (v); });
+    bind (P::riverbedFreq, [] (E& e, float v) { e.riverbedHz = v; });
     bind (P::target,       [] (E&, float) {});   // read by Fill and the display, not by the engine
     bind (P::targetCustom, [] (E&, float) {});
     bind (P::dcFilter,     [] (E& e, float v) { e.dcFilter = on (v); });
@@ -99,6 +102,7 @@ void LeveeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     engine.setChannels (getMainBusNumOutputChannels() == 1 ? 1 : 2);
     engine.prepare (sampleRate);
     audition.prepare (sampleRate);
+    reference.prepare (sampleRate);
     setLatencySamples (engine.getLatencySamples());
 }
 
@@ -112,6 +116,8 @@ void LeveeProcessor::updateEngineParams() noexcept
     const bool live = ! isNonRealtime();
     p.overflow = live && overflow.load (std::memory_order_relaxed);
     p.monitorGainDb = live ? monitorGainDb.load (std::memory_order_relaxed) : 0.0f;
+    const int pv = previewPlatform.load (std::memory_order_relaxed);
+    p.previewLimiter = live && pv >= 0 && lv::platform (pv).limiter;
     engine.setParams (p);
 }
 
@@ -181,6 +187,7 @@ void LeveeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         if (isStandalone() && audition.render (l, r, n)) transport = { audition.isPlaying(), true };
         captureInput (l, r, n);
         engine.process (l, r, n, transport);
+        reference.process (l, r, n, ! isNonRealtime());
         return;
     }
     if (channels == 0) return;
@@ -194,6 +201,7 @@ void LeveeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     if (isStandalone()) audition.render (l, r, n);
     captureInput (l, r, n);
     engine.process (l, r, n, transport);
+    reference.process (l, r, n, ! isNonRealtime());   // the left carries the mono output
 }
 
 void LeveeProcessor::timerCallback()
@@ -201,6 +209,8 @@ void LeveeProcessor::timerCallback()
     midiLearn.applyPending();
     pollFill();
     updateMonitorGain();
+    loadPendingReference();
+    updateReferenceGain();
 }
 
 juce::AudioProcessorEditor* LeveeProcessor::createEditor()
@@ -232,6 +242,61 @@ void LeveeProcessor::updateMonitorGain()
         else                                                gain = -apvts.getRawParameterValue (lv::pid::push)->load();
     }
     monitorGainDb.store (juce::jlimit (-30.0f, 12.0f, gain));
+}
+
+// --- Reference track ------------------------------------------------------------------------------
+juce::String LeveeProcessor::loadReference (const juce::File& file)
+{
+    const bool wasOn = reference.isActive();
+    reference.setActive (false);
+    const auto error = reference.load (file);
+    if (error.isEmpty())
+    {
+        apvts.state.setProperty (lv::state::kReference, file.getFullPathName(), nullptr);
+        updateReferenceGain();
+        reference.setActive (wasOn);
+    }
+    return error;
+}
+
+void LeveeProcessor::clearReference()
+{
+    reference.clear();
+    apvts.state.removeProperty (lv::state::kReference, nullptr);
+}
+
+void LeveeProcessor::setReferenceMatch (bool on)
+{
+    reference.setMatching (on);
+    apvts.state.setProperty (lv::state::kRefMatch, on, nullptr);
+    updateReferenceGain();
+}
+
+void LeveeProcessor::loadPendingReference()
+{
+    juce::File file;
+    {
+        const juce::ScopedLock sl (sessionLock);
+        std::swap (file, pendingReference);
+    }
+    if (file == juce::File()) return;
+    if (file.existsAsFile()) { if (file != reference.getFile()) loadReference (file); }
+    else apvts.state.setProperty (lv::state::kReference, file.getFullPathName(), nullptr);   // remembered; offered again when found
+}
+
+void LeveeProcessor::updateReferenceGain()
+{
+    // The reference plays at the loudness the master is heard at: its integrated output (or
+    // short-term until 3 s are measured) plus any Match / Downstream gain.
+    auto& v = engine.getVisualState();
+    constexpr auto rl = std::memory_order_relaxed;
+    const float outI = v.integrated.load (rl), outS = v.shortTerm.load (rl);
+    const bool longEnough = v.measuredSeconds.load (rl) >= 3.0f;
+    const float master = longEnough && outI > -100.0f ? outI : outS;
+    const float ref = reference.getLufs();
+    const bool canMatch = reference.isMatching() && master > -100.0f && ref > -100.0f;
+    referenceMatched.store (canMatch);
+    reference.setGainDb (canMatch ? juce::jlimit (-30.0f, 12.0f, master + monitorGainDb.load() - ref) : 0.0f);
 }
 
 // --- Target -------------------------------------------------------------------------------------
@@ -462,6 +527,8 @@ void LeveeProcessor::copyActiveToOtherSlot()
 void LeveeProcessor::writeSessionState (juce::ValueTree& root) const
 {
     root.setProperty (lv::state::kLockOutput, isOutputLocked(), nullptr);
+    root.setProperty (lv::state::kRefMatch, reference.isMatching(), nullptr);
+    // The reference's path is already in the tree (set on the message thread when loaded).
 
     auto compare = root.getOrCreateChildWithName (lv::state::kCompare, nullptr);
     compare.removeAllChildren (nullptr);
@@ -486,6 +553,12 @@ void LeveeProcessor::writeSessionState (juce::ValueTree& root) const
 void LeveeProcessor::readSessionState (const juce::ValueTree& root)
 {
     lockOutput.store ((bool) root.getProperty (lv::state::kLockOutput, false));
+    reference.setMatching ((bool) root.getProperty (lv::state::kRefMatch, true));
+    if (const auto path = root.getProperty (lv::state::kReference).toString(); juce::File::isAbsolutePath (path))
+    {
+        const juce::ScopedLock sl (sessionLock);
+        pendingReference = juce::File (path);   // loaded on the message thread (timer)
+    }
 
     const auto live = captureValues();
     const auto compare = root.getChildWithName (lv::state::kCompare);
